@@ -10,7 +10,7 @@ Sparse Concept Anchoring (SCA) adds a light geometric regularizer to the trainin
 
 This is part of a milestone program.
 
-![Milestone map: M1 (autoencoders) complete, M2 (transformers) in progress, M3 (language models) and M4 (LLM fine-tunes) planned. Within M2, D2.1 (anchor a concept) is complete, D2.2 (operations and steering) in progress, D2.3 (asymmetric verification) planned, and D2.4 (publication) already under way.](/docs/public/milestones.svg)
+![Milestone map: M1 (autoencoders) complete, M2 (transformers) in progress, M3 (language models) and M4 (LLM fine-tunes) planned. Within M2, D2.1 (anchor a concept) and D2.2 (operations and steering) are complete, D2.3 (asymmetric verification) is in progress, and D2.4 (publication) is under way.](/docs/public/milestones.svg)
 
 - M1 anchored concepts in autoencoders. Done: [published in GRaM @ ICLR 2026](https://arxiv.org/abs/2512.12469). [M1 blog post](/references/d1.3-intervening-sca.md); [source](https://github.com/z0u/ex-preppy)
 - **M2 tests whether it transfers to transformers (this project)**
@@ -30,7 +30,7 @@ M2 trains a small transformer to do vector math. The vectors are colors, in a sy
 
   Anchor an abstract _operation_ that the model infers from solved examples in its context (e.g. _difference_, rather than a concrete attribute like _redness_); sweep over layers; confirm task performance is intact and that suppression scales as it did in the autoencoders.
 
-  In progress. A recipe of record holds at fresh seeds; see the [D2.2 design doc](/docs/m2/d2.2/design.md) for where it stands and what comes next.
+  Done. See the [D2.2 post](https://www.lesswrong.com/posts/vHseiM5wgnJkD9gNw/anchoring-and-removing-an-inferred-concept-in-a-transformer) ([snapshot](/references/d2.2-anchoring-and-removing-inferred-concept.md)), and the [D2.2 design doc](/docs/m2/d2.2/design.md) for the recipe, the claims, and what comes next.
 
 - D2.3: Engineering asymmetry
 

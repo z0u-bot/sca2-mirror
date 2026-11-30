@@ -7,7 +7,7 @@
   role="img"
   aria-labelledby="milestones-title"
 >
-  <title id="milestones-title">Two rows of stops. Milestones: M1 (autoencoders) complete, M2 (transformers) in progress, M3 (language models) and M4 (LLM fine-tunes) planned. M2's deliverables: D2.1 (anchor a concept) complete, D2.2 (operations and steering) in progress, D2.3 (asymmetric verification) planned, and D2.4 (publication) already under way.</title>
+  <title id="milestones-title">Two rows of stops. Milestones: M1 (autoencoders) complete, M2 (transformers) in progress, M3 (language models) and M4 (LLM fine-tunes) planned. M2's deliverables: D2.1 (anchor a concept) and D2.2 (operations and steering) complete, D2.3 (asymmetric verification) in progress, and D2.4 (publication) under way.</title>
 
   <!-- ═══ Layout ═══════════════════════════════════════════════════════════════
        A row carries the four numbers that define its grid, as CSS custom
@@ -169,14 +169,14 @@
       <text class="sub">anchor a concept</text>
     </g>
 
-    <g class="node current" style="--i: 1">
+    <g class="node done" style="--i: 1">
       <use href="#rail" />
       <use href="#stop" />
       <text class="label">D2.2</text>
       <text class="sub">operations &amp; steering</text>
     </g>
 
-    <g class="node" style="--i: 2">
+    <g class="node current" style="--i: 2">
       <use href="#rail" />
       <use href="#stop" />
       <text class="label">D2.3</text>

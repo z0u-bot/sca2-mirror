@@ -6,9 +6,9 @@ The [pivot](pivot.md) explains why we took the op words out of the grammar, and 
 
 ## Outcome
 
-D2.2 is done, and its results are in the D2.2 post. The recipe of record keeps the anchor on every run we have trained, at little cost to the task. Zeroing e₁ removes most of `difference`, in proportion to how much each context needed it, and the other ops stay within the selectivity criterion on every run. The edited model sends the mass to the other ops in about the right overall proportions, and a model trained without `difference` gets only a little closer to the target null.
+D2.2 is done, and its results are in the [D2.2 post](/references/d2.2-anchoring-and-removing-inferred-concept.md). The recipe of record keeps the anchor on every run we have trained, at little cost to the task. Zeroing e₁ removes most of `difference`, in proportion to how much each context needed it, and the other ops stay within the selectivity criterion on every run. The edited model sends the mass to the other ops in about the right overall proportions, and a model trained without `difference` gets only a little closer to the target null.
 
-Two findings changed what the claims mean. What the anchor holds is the evidence for the op at the example answers, which a later block reads at the query `=` ([block1-edit](/docs/m2/block1-edit/report.py)). And linear erasers fitted after training on the controls, tuned per run, remove about as much about as cleanly ([post-hoc-compare](/docs/m2/post-hoc-compare/report.py)), so graded, selective removal is what linear erasure does in these models, anchored or not. What the anchor adds is a location fixed before training: one edit, at every slice, carries over to fresh seeds unchanged, where the fitters with settings chosen on other runs carry over less well ([fitter-transfer](/docs/m2/fitter-transfer/report.py)).
+We were surprised by two findings. The anchor finds the evidence for the op at the example answers, which a later block reads at the query `=` ([block1-edit](/docs/m2/block1-edit/report.py)). And linear erasers fitted after training on the controls, tuned per run, remove about as much about as cleanly ([post-hoc-compare](/docs/m2/post-hoc-compare/report.py)), so graded, selective removal is just what linear erasure does in these models, anchored or not. The benefit of the anchor is that it fixes the location before training: one edit, at every slice, carries over to fresh seeds unchanged, where the fitters with settings chosen on other runs carry over less well ([fitter-transfer](/docs/m2/fitter-transfer/report.py)).
 
 ## The recipe of record
 
@@ -87,7 +87,7 @@ Once `difference` is removed, the model should answer as an ideal predictor that
 
 [Sans-diff](/docs/m2/filtered-corpus/report.py) shows that half is not far short of what a model of this size reaches. It is the control trained with no loss on `difference` contexts, so it never learns the op, and it comes 0.58 of the way where the edited model comes 0.50. It misses in the same kind of way, sharing the mass among the other ops differently on each context, and differently again at each seed. So most of the shortfall would be there in a model that never knew the op, and the anchor and the edit add a smaller part on top; the shortfall on `lighten` in the pooled confusion matrices of [fixed-effects](/docs/m2/fixed-effects/report.py) is part of what they add. LEACE and INLP, fitted on the controls, spread the mass over the other ops in about the same way.
 
-[Edit-by-role](/docs/m2/edit-by-role/report.py) shows where in the context the edit acts. Beyond the query, it changes the loss almost only at the answers of `difference` contexts, and from the second example on it takes those answers most of the way to sans-diff. Before any example there is no evidence to clear, and the edit leaves the guess of the model about `difference` mostly in place.
+[Edit-by-role](/docs/m2/edit-by-role/report.py) shows where in the context the edit acts. Beyond the query, it changes the loss almost exclusively at the answers of `difference` contexts, and from the second example on it takes those answers most of the way to sans-diff. Before any example there is no evidence to clear, and the edit leaves the guess of the model about `difference` mostly in place.
 
 ### (d) The model does not route around the edit
 
@@ -103,17 +103,17 @@ Inside each block the MLP reads what the attention just wrote, before the next e
 
 About one `difference` context in fifty is labelled, which is the shape of label we expect for a concept in natural language. The labels are already noisy in one sense: a label marks the op that generated the context, even when its examples favor another op. With the op word in the grammar (the older recipe), moving a fifth of the labels onto contexts of other ops still placed the op. Under replacement op noise, about a quarter of `difference` contexts, and so of the labelled ones, have a posterior below one half on `difference` (from 3,000 contexts drawn as the corpus draws them). So many labels already mark an op the model can't work out from the context. The post makes the claim on that noise, with wrong labels on the inferred op left as future work.
 
-Every run up to [fixed-labels](/docs/m2/fixed-labels/report.py) drew its labels afresh on each visit to a context. Holding one draw for the run, as a real labelled set would be, still kept the anchor at every rate tried, but a few runs ended with much less removal, by chance as far as we can tell ([low-runs](/docs/m2/low-runs/report.py) traces what the edit misses there). The fitters in post-hoc-compare also did about as well with one context in fifty labelled.
+Every run up to [fixed-labels](/docs/m2/fixed-labels/report.py) drew its labels afresh on each visit to a context. Holding one draw for the run still kept the anchor at every rate tried, but a few runs ended with much less removal, by chance as far as we can tell ([low-runs](/docs/m2/low-runs/report.py) traces what the edit misses there). The fitters in post-hoc-compare also did about as well with one context in fifty labelled.
 
 ## The comparison with directions found after training
 
-This was the last piece before the post, run as planned in the [post-hoc comparison](post-hoc-comparison.md) page. Four fitters (the difference in means, a ridge probe, LEACE, and INLP) were fitted on the controls, tuned per run over depth, dose, label scheme and ablation, and scored through the same scorer as the anchor. Without role labels, the best of them removed about as much of the op as the anchor and spilled past the criterion on a few more runs. Given role labels they removed more, mostly by editing the example answers, a role a real corpus does not label.
+This was the last piece before the post, run as planned in the [post-hoc comparison](post-hoc-comparison.md) page. Four fitters (the difference in means, a ridge probe, LEACE, and INLP) were fitted on the controls, tuned per run over depth, dose, label scheme and ablation, and scored through the same scorer as the anchor. Without role labels, the best of them removed about as much of the op as the anchor and spilled past the criterion on a few more runs. Their spill also varied more: one or two runs of the difference in means and LEACE spilled by more than forty points. Given role labels they removed more, mostly by editing the example answers. Those labels say which tokens are the example answers, which only a synthetic grammar can say; real text has nothing like them, so a fitter that needs them would not carry over to a language model.
 
 With settings chosen on the other seven runs, a single-slice edit missed one run, which holds the op a slice earlier. Fitted and edited at every slice, as the anchor is, three of the four fitters removed only a small part of the op, because their edits at the embedding and slice 1 spill; leaving out the embedding lets the probe carry over on all but one run, with less removal than the anchor ([fitter-transfer](/docs/m2/fitter-transfer/report.py)).
 
 ## Future work
 
-These are leads, roughly in the order we would take them up. The first six are the ones the post names. The next deliverable (D2.3) adds a verification task, which draws on the same evidence the edit removes, so it will likely need a designed circuit, and the first three are its pieces.
+These are leads, roughly in the order we would take them up. The next deliverable (D2.3) adds a verification task, which draws on the same evidence the edit removes, so it will likely need a designed circuit, and the first three are its pieces.
 
 - Reader affinity for e₁: routing the learning of the reader on labelled contexts through the weights that read e₁ ([backlog](/todo/science/route-the-readers-learning-through-e1.md)).
 - A verification reader that takes the evidence from somewhere the edit leaves alone, such as the other end of the arc.
@@ -123,7 +123,6 @@ These are leads, roughly in the order we would take them up. The first six are t
 - Harder tasks for the linear erasers: a concept correlated with another in the data, or held nonlinearly.
 - The anchor and anti terms at the mid-block states as well, so that an edit there might be selective and remove more of the op, perhaps with a second axis for the op at the mid-block states beside e₁ for its evidence between blocks ([backlog](/todo/science/anchor-and-anti-at-mid-block-states.md)).
 - A two-block model, where the reader of the op can only be block 2 ([backlog](/todo/science/two-block-model-for-the-writer-and-reader.md)).
-- A map of what e₁ holds along the context ([backlog](/todo/science/what-e1-holds-beside-the-op.md)).
 - Whether the soft start of $\tau_p$ is still needed now that $\tau_\ell$ is sharp.
 - Reference models without each op in turn, with that op anchored in place of `difference` ([backlog](/todo/science/reference-models-for-each-anchored-op.md)).
 - Gradient routing, a training-time method that masks gradients so that labelled examples update only parameters set aside for the concept ([backlog](/todo/science/baseline-comparisons-sca-plan-related-work-delta.md)).
@@ -190,7 +189,7 @@ The verification measurements (D2.3), though verification lines are allowed in t
 :   With settings chosen on other runs, fitters that edit every slice remove little, because their edits at the early slices spill; the probe carries over on all but one run once the embedding is left out.
 
 [edit-by-role](/docs/m2/edit-by-role/report.py)
-:   The edit changes the loss almost only at the answers of `difference` contexts, and leaves the guess before any example mostly in place.
+:   The edit changes the loss almost exclusively at the answers of `difference` contexts, and leaves the guess before any example mostly in place.
 
 [fixed-labels](/docs/m2/fixed-labels/report.py)
 :   With one label draw held for the run, the anchor holds at every rate, but a few runs end with much less removal, by chance as far as we can tell.
