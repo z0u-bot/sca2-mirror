@@ -10,7 +10,7 @@ Sparse Concept Anchoring (SCA) adds a light geometric regularizer to the trainin
 
 This is part of a milestone program.
 
-![Milestone map: M1 (autoencoders) complete, M2 (transformers) in progress, M3 (language models) and M4 (LLM fine-tunes) planned. Within M2, D2.1 (anchor a concept) is complete, D2.2 (operations and steering) in progress, D2.3 (asymmetric verification) planned, and D2.4 (publication) already under way.](/docs/public/milestones.svg)
+![Milestone map: M1 (autoencoders) complete, M2 (transformers) in progress, M3 (language models) and M4 (LLM fine-tunes) planned. Within M2, D2.1 (anchor a concept) and D2.2 (operations and steering) are complete, D2.3 (asymmetric verification) is in progress, and D2.4 (publication) is under way.](/docs/public/milestones.svg)
 
 - M1 anchored concepts in autoencoders. Done: [published in GRaM @ ICLR 2026](https://arxiv.org/abs/2512.12469). [M1 blog post](/references/d1.3-intervening-sca.md); [source](https://github.com/z0u/ex-preppy)
 - **M2 tests whether it transfers to transformers (this project)**
@@ -30,13 +30,15 @@ M2 trains a small transformer to do vector math. The vectors are colors, in a sy
 
   Anchor an abstract _operation_ that the model infers from solved examples in its context (e.g. _difference_, rather than a concrete attribute like _redness_); sweep over layers; confirm task performance is intact and that suppression scales as it did in the autoencoders.
 
-  In progress. A recipe of record holds at fresh seeds; see the [D2.2 design doc](/docs/m2/d2.2/design.md) for where it stands and what comes next.
+  Done. See the [D2.2 post](https://www.lesswrong.com/posts/vHseiM5wgnJkD9gNw/anchoring-and-removing-an-inferred-concept-in-a-transformer) ([snapshot](/references/d2.2-anchoring-and-removing-inferred-concept.md)), and the [D2.2 design doc](/docs/m2/d2.2/design.md) for the recipe, the claims, and what comes next.
 
 - D2.3: Engineering asymmetry
 
-  Add a verification task (does the candidate in `red ? cyan = white, yellow ? red = lime | TRUE` follow the examples before it?) and test whether suppression can degrade _completion_ while preserving _verification_: the experimental analog for letting a model recognize a behavior without being able to produce it.
+  Add a verification task to the in-context grammar: given a context whose query comes with a candidate answer, the model ends the line with `TRUE` or `FALSE`, saying whether the candidate follows the examples. Then test whether an edit can remove _completion_ (producing the answer) while keeping _verification_ (recognizing a right one): the experimental analog for letting a model recognize a behavior without being able to produce it. D2.2 found that the anchor holds the evidence for the op, which verification also draws on, so this will likely need a designed circuit; the leads are under Future work in the [D2.2 design doc](/docs/m2/d2.2/design.md#future-work).
 
-- D2.4: Consolidation/outreach/publication
+- D2.4: Consolidation and publication
+
+  Ongoing through M2: each deliverable is written up as a post as it finishes, so the D2.1 and D2.2 posts are the first two pieces of D2.4. The [experiment site](https://z0u.github.io/sca2) holds every report they draw on.
 
 Why the synthetic domain first, rather than language models straight away? A toy domain keeps a negative result interpretable. In an LLM, a null result at this stage could mean the method failed, or it could mean any of the other things that can go wrong in language-model training. The color domain removes those confounds, so M2 tests the method itself.
 
