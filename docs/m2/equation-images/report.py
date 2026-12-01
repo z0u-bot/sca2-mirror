@@ -6,6 +6,7 @@
 # edit. `experiment.py` beside this script builds the operands and stores the answer pictures; this script draws them
 # and writes each panel out as its own PNG, for an interactive figure.
 
+import html
 import io
 import json
 import tempfile
@@ -518,6 +519,17 @@ def query_panels(seed: int, render: str, query: tuple[str, str], op: str) -> lis
     return out
 
 
+def widget_page(panels: str) -> str:
+    """The widget as a page of its own, with its panel PNGs looked up under *panels*."""
+    body = (Path(__file__).parent / "widget.html").read_text()
+    return (
+        f'<!doctype html>\n<html lang="en" data-panels="{panels}">\n<head>\n<meta charset="utf-8">\n'
+        '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">\n'
+        "<style>*,*::before,*::after{box-sizing:border-box}body{margin:0}img{max-width:100%}"
+        "[hidden]{display:none!important}</style>\n</head>\n<body>\n" + body + "\n</body>\n</html>\n"
+    )
+
+
 def write_panels(seed: int) -> str | None:
     """Each panel of the shown seed as its own PNG at its native size, a manifest naming them, and the widget page
     that shows them. Returns the widget URL.
@@ -537,14 +549,25 @@ def write_panels(seed: int) -> str | None:
                 for key, img in query_panels(seed, render, query, op):
                     MANIFEST[key] = pub.asset_url(png(img), name=f"{key}.png")
     MANIFEST["manifest"] = pub.asset_url(json.dumps(MANIFEST, indent=1).encode(), name="panels.json")
-    body = (Path(__file__).parent / "widget.html").read_text()
-    page = (
-        '<!doctype html>\n<html lang="en" data-panels="">\n<head>\n<meta charset="utf-8">\n'
-        '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">\n'
-        "<style>*,*::before,*::after{box-sizing:border-box}body{margin:0}img{max-width:100%}"
-        "[hidden]{display:none!important}</style>\n</head>\n<body>\n" + body + "\n</body>\n</html>\n"
+    return pub.asset_url(widget_page("").encode(), name="widget.html")
+
+
+def embed(widget: str | None) -> str:
+    """The widget inline, as a frame whose page is written into the report. A hosted page can't be framed: the bucket
+    serves HTML as plain text. A `srcdoc` frame resolves URLs against the report, so the panels are found beside the
+    widget page. The print keeps to the static figures.
+    """
+    if widget is None:
+        return ""
+    doc = html.escape(widget_page(widget.rsplit("/", 1)[0] + "/"), quote=True).replace("\n", "&#10;")
+    return (
+        "<style>@media print{.equation-widget{display:none}}</style>"
+        f'<iframe class="equation-widget" title="Equations as images, interactive" srcdoc="{doc}" '
+        'style="display:block;width:100%;height:560px;border:0;margin:1rem 0" '
+        # A frame keeps the height it is given, so it follows its page as the caption grows and shrinks.
+        'onload="const f=this,b=f.contentDocument.body;'
+        "new ResizeObserver(()=>f.style.height=b.offsetHeight+'px').observe(b)\"></iframe>"
     )
-    return pub.asset_url(page.encode(), name="widget.html")
 
 
 WIDGET = write_panels(SEED)
@@ -552,7 +575,12 @@ WIDGET = write_panels(SEED)
 rf"""
 ## The panels as files
 
-Every panel of seed {SEED} is also a PNG at its native size ({W} × {H}, one pixel per grid color), named in [panels.json]({MANIFEST.get("manifest", "_assets/panels.json")}). A [small page]({WIDGET or "_assets/widget.html"}) shows them as one context at a time, with the examples walked in step, and a choice of op, colors, second image, temperature and answer (the unedited, edited and retrained models, the ideal predictors ideal₇ and ideal₆, and the true answer), for embedding in a post.
+Every panel of seed {SEED} is also a PNG at its native size ({W} × {H}, one pixel per grid color), named in [panels.json]({MANIFEST.get("manifest", "_assets/panels.json")}). The widget below shows them as one context at a time, with the examples walked in step, and a choice of op, colors, second image, temperature and answer (the unedited, edited and retrained models, the ideal predictors ideal₇ and ideal₆, and the true answer). The same page is in the post.
+"""
+
+embed(WIDGET)
+
+r"""
 
 ## References
 
