@@ -563,7 +563,7 @@ def embed(widget: str | None) -> str:
     return (
         "<style>@media print{.equation-widget{display:none}}</style>"
         f'<iframe class="equation-widget" title="Equations as images, interactive" srcdoc="{doc}" '
-        'style="display:block;width:100%;height:560px;border:0;margin:1rem 0" '
+        'style="display:block;width:100%;height:560px;border:0;margin:2rem auto" '
         # A frame keeps the height it is given, so it follows its page as the caption grows and shrinks.
         'onload="const f=this,b=f.contentDocument.body;'
         "new ResizeObserver(()=>f.style.height=b.offsetHeight+'px').observe(b)\"></iframe>"
