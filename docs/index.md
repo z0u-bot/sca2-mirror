@@ -4,11 +4,19 @@ Sparse Concept Anchoring (SCA) is a training-time method for concept control. A 
 
 The first milestone (M1) established the method in autoencoders: [paper](https://arxiv.org/abs/2512.12469), [blog post](https://www.lesswrong.com/posts/sGskzx7LgsDkMLvcv/intervening-on-sparse-anchored-concepts), [code](https://github.com/z0u/ex-preppy). This site holds the experiment reports for the second milestone (M2), which asks: does SCA transfer to transformers? We train a small transformer to do vector math and anchor concepts in its residual stream. The vectors are colors, in a synthetic color-mixing task (`red + blue = purple`) where ground truth is unambiguous, so a negative result stays interpretable. The plan and deliverables are in the [project README](https://github.com/z0u/sca2).
 
-![Milestone map: M1 (autoencoders) complete, M2 (transformers) in progress, M3 (language models) and M4 (LLM fine-tunes) planned. Within M2, D2.1 (anchor a concept) is complete, D2.2 (operations and steering) in progress, D2.3 (asymmetric verification) planned, and D2.4 (publication) already under way.](./public/milestones.svg)
+![Milestone map: M1 (autoencoders) complete, M2 (transformers) in progress, M3 (language models) and M4 (LLM fine-tunes) planned. Within M2, D2.1 (anchor a concept) and D2.2 (operations and steering) are complete, D2.3 (asymmetric verification) is in progress, and D2.4 (publication) is under way.](./public/milestones.svg)
 
 &nbsp;
 
 <!-- toc -->
+
+## Where to start
+
+Each deliverable ends in an expository post, which tells the story and links the reports it draws on.
+
+- D2.1: [Anchoring one concept in a transformer](https://www.lesswrong.com/posts/AeReJZqtWd8jCjKpX/anchoring-one-concept-in-a-transformer), with its figures in the [D2.1 figures](./m2/d2.1/report.py) page.
+- D2.2: [Anchoring and removing an inferred concept in a transformer](https://www.lesswrong.com/posts/vHseiM5wgnJkD9gNw/anchoring-and-removing-an-inferred-concept-in-a-transformer), with its figures in the [D2.2 figures](./m2/d2.2/report.py) page. The [design doc](./m2/d2.2/design.md) has the recipe, the claims, and what comes next.
+
 
 ## Experiments
 
@@ -32,7 +40,7 @@ These experiments were preparation for the main work: exercising the infrastruct
 
     <!-- mini:figures ./ngpt-scaling/report.py -->
 
-- [M1 2.9.1. Deleting _red_, now in JAX](./m1/ex-2.9.1/report.py)
+- [Deleting _red_, now in JAX](./m1/ex-2.9.1/report.py)
 
     We ported the main M1 result from PyTorch to JAX: Anchor _red_ to one latent axis of a small autoencoder, then zero the axis and watch red disappear. The result reproduces, seed sensitivity and all, and our new infrastructure holds up.
 
@@ -40,7 +48,7 @@ These experiments were preparation for the main work: exercising the infrastruct
 
     <!-- mini:figures ./m1/ex-2.9.1/report.py -->
 
-- [M1 2.9.2. Fallback control](./m1/ex-2.9.2/report.py)
+- [Fallback control](./m1/ex-2.9.2/report.py)
 
     We compared two remedies for ablation seed-sensitivity: **1.** optimal ablation, which picks a replacement constant after training, and **2.** fallback control, a decoder-only loss term that teaches the model what to output once the concept has been removed. Fallback control worked well. Neither remedy touches the other half of the variance, where anchoring itself fails.
 
@@ -48,7 +56,7 @@ These experiments were preparation for the main work: exercising the infrastruct
 
     <!-- mini:figures ./m1/ex-2.9.2/report.py -->
 
-- [M1 2.9.3. When anchoring fails](./m1/ex-2.9.3/report.py)
+- [When anchoring fails](./m1/ex-2.9.3/report.py)
 
     Every failing run anchors first and then comes apart during the high learning-rate plateau. Halving the peak learning rate removes the failures.
 
@@ -56,7 +64,7 @@ These experiments were preparation for the main work: exercising the infrastruct
 
     <!-- mini:figures ./m1/ex-2.9.3/report.py -->
 
-- [M1 2.9.4. Closed-loop regularizer weights](./m1/ex-2.9.4/report.py)
+- [Closed-loop regularizer weights](./m1/ex-2.9.4/report.py)
 
     We replaced the timed regularizer anneal with a feedback controller, so that each weight climbs while its constraint is being violated and settles back once it is met. It kind of worked but not very well, and it adds complexity.
 
@@ -68,11 +76,11 @@ These experiments were preparation for the main work: exercising the infrastruct
 
 ## D2.1: anchoring in a transformer
 
-D2.1 asked whether SCA works in a transformer at all. We designed a task where a small transformer learns the geometry of color on its own, then anchored _red_ to a chosen direction in its residual stream. With a repulsive term, a schedule for it, and a pull that finds the red operand by itself, _red_ landed where we put it, graded by how red each color is, at no measurable cost to the task.
+D2.1 asked whether SCA works in a transformer at all. We designed a task where a small transformer learns the geometry of color on its own, then anchored _red_ to a chosen direction in its residual stream. With a repulsive term, a schedule for it, and a pull that finds the red operand by itself, _red_ landed where we put it, graded by how red each color is, at no measurable cost to the task. The post is [Anchoring one concept in a transformer](https://www.lesswrong.com/posts/AeReJZqtWd8jCjKpX/anchoring-one-concept-in-a-transformer).
 
-<details markdown="1" open="true"><summary>Reports</summary>
+<details markdown="1"><summary>Reports</summary>
 
-- [2.1.1. Un-anchored color-mixing transformer](./m2/ex-2.1.1/report.py)
+- [Un-anchored color-mixing transformer](./m2/ex-2.1.1/report.py)
 
     A small transformer learns a character-level language of color-mixing equations, solving the forms it saw in training and unseen hex pairs. Color turns out to be linearly decodable from its residual stream, with each seed putting _redness_ in a different place. Held-out _named_ pairs sit at zero accuracy.
 
@@ -80,7 +88,7 @@ D2.1 asked whether SCA works in a transformer at all. We designed a task where a
 
     <!-- mini:figures ./m2/ex-2.1.1/report.py -->
 
-- [2.1.2. Making composition necessary](./m2/ex-2.1.2/report.py)
+- [Making composition necessary](./m2/ex-2.1.2/report.py)
 
     The previous model never answered a held-out _named_ pair, so we changed the grammar to make composition the only route: reverse alias lines, and named equations whose mix falls off the palette. The model picks up both new skills and still won't chain them within one forward pass, leaving held-out named accuracy at zero.
 
@@ -88,7 +96,7 @@ D2.1 asked whether SCA works in a transformer at all. We designed a task where a
 
     <!-- mini:figures ./m2/ex-2.1.2/report.py -->
 
-- [2.1.3. Named colors only](./m2/ex-2.1.3/report.py)
+- [Named colors only](./m2/ex-2.1.3/report.py)
 
     No hex codes, just one opaque token per color and nothing in the text to say that colors are values at all. The model infers the geometry from co-occurrence alone: its embeddings hold the RGB cube as a linear subspace, it computes mixes in value space just before answering, and its held-out guesses land on or beside the right color.
 
@@ -96,7 +104,7 @@ D2.1 asked whether SCA works in a transformer at all. We designed a task where a
 
     <!-- mini:figures ./m2/ex-2.1.3/report.py -->
 
-- [2.1.4. Spelling the names](./m2/ex-2.1.4/report.py)
+- [Spelling the names](./m2/ex-2.1.4/report.py)
 
     Does geometry inference need one token per concept? Not at 216 colors. We test the same equations but with every color spelled as an opaque four-letter name. There's a small drop in held-out accuracy, but the value subspace survives. Reading names takes most of the network's depth, leaving one layer for the mix to live in. The 27-color grid is too coarse.
 
@@ -104,7 +112,7 @@ D2.1 asked whether SCA works in a transformer at all. We designed a task where a
 
     <!-- mini:figures ./m2/ex-2.1.4/report.py -->
 
-- [2.1.5. Disjoint vocabularies and more named colors](./m2/ex-2.1.5/report.py)
+- [Disjoint vocabularies and more named colors](./m2/ex-2.1.5/report.py)
 
     Names and hex codes. Both sublanguages train, and each builds its own linear color geometry. But the two geometries resist being combined, even under pressure from a narrow residual stream. Keeping them apart apparently costs less than merging them would.
 
@@ -112,7 +120,7 @@ D2.1 asked whether SCA works in a transformer at all. We designed a task where a
 
     <!-- mini:figures ./m2/ex-2.1.5/report.py -->
 
-- [2.1.6. Anchoring _red_ in a transformer](./m2/ex-2.1.6/report.py)
+- [Anchoring _red_ in a transformer](./m2/ex-2.1.6/report.py)
 
     Our first anchored transformer, with a single attractive term. The anchor moved the activations to the chosen direction, and cost the task nothing measurable. But it moved the whole color cube, rather than _red_ in particular.
 
@@ -120,7 +128,7 @@ D2.1 asked whether SCA works in a transformer at all. We designed a task where a
 
     <!-- mini:figures ./m2/ex-2.1.6/report.py -->
 
-- [2.1.7. A repulsive term and a narrower pull](./m2/ex-2.1.7/report.py)
+- [A repulsive term and a narrower pull](./m2/ex-2.1.7/report.py)
 
     We tested two mechanisms to improve anchor selectivity: **1.** Apply the anchor term only to operand 1 (no other tokens), and **2.** Add a repulsive term to clear the target subspace. Both work, but 1. worked better, and their effects stack somewhat.
 
@@ -128,7 +136,7 @@ D2.1 asked whether SCA works in a transformer at all. We designed a task where a
 
     <!-- mini:figures ./m2/ex-2.1.7/report.py -->
 
-- [2.1.8. Repulsion tuning](./m2/ex-2.1.8/report.py)
+- [Repulsion tuning](./m2/ex-2.1.8/report.py)
 
     We tested anti-subspace schedules (trailing timing and strength) to find an operating point that contains the cube-wide drift without reducing selectivity. Holding the repulsion high for longer contains the drift and keeps the margin, which nothing before this did. It's unclear if the response is well-graded.
 
@@ -136,7 +144,7 @@ D2.1 asked whether SCA works in a transformer at all. We designed a task where a
 
     <!-- mini:figures ./m2/ex-2.1.8/report.py -->
 
-- [2.1.9. Softmin sequence pooling](./m2/ex-2.1.9/report.py)
+- [Softmin sequence pooling](./m2/ex-2.1.9/report.py)
 
     Anchoring on the first operand alone worked best so far, but in natural language we won't know which tokens hold the concept. So we let the pull choose its own position, by pooling over the line with a soft minimum. It finds the first operand unaided and the anchor stays healthy, though only the softest pooling stays graded in every run.
 
@@ -144,7 +152,7 @@ D2.1 asked whether SCA works in a transformer at all. We designed a task where a
 
     <!-- mini:figures ./m2/ex-2.1.9/report.py -->
 
-- [2.1.10. A label that doesn't point](./m2/ex-2.1.10/report.py)
+- [A label that doesn't point](./m2/ex-2.1.10/report.py)
 
     In ex-2.1.9 the label still only marked the first operand, so the label itself said where the concept was. Here a line is labelled when either operand is red, and the pull has to find the red one line by line. It does, and the anchor is about as selective as when we told it the position.
 
@@ -152,7 +160,7 @@ D2.1 asked whether SCA works in a transformer at all. We designed a task where a
 
     <!-- mini:figures ./m2/ex-2.1.10/report.py -->
 
-- [2.1.11. Ablations and a survey for the D2.1 operating point](./m2/ex-2.1.11/report.py)
+- [Ablations and a survey for the D2.1 operating point](./m2/ex-2.1.11/report.py)
 
     A survey. The schedules and weights in the recipe were inherited piece by piece and never tuned together, so we tried removing each one, then searched over what was left. The anchor schedule and half the training could go, but the schedule for the repulsive term could not. The search found a wide region of good settings and proposed a stronger anchor at its edge.
 
@@ -160,7 +168,7 @@ D2.1 asked whether SCA works in a transformer at all. We designed a task where a
 
     <!-- mini:figures ./m2/ex-2.1.11/report.py -->
 
-- [2.1.12. Fitted channel probes over the anchored checkpoints](./m2/ex-2.1.12/report.py)
+- [Fitted channel probes over the anchored checkpoints](./m2/ex-2.1.12/report.py)
 
     We fitted linear probes to read each operand's color at every depth and position of the D2.1 models. Anchoring costs no color readability that we can measure. The probes also explain an odd pattern in the D2.1 figures, where positions before the second operand seemed to respond to its color: it comes from which test equations we used, not from the model.
 
@@ -180,15 +188,25 @@ D2.1 asked whether SCA works in a transformer at all. We designed a task where a
 
 ## D2.2: anchoring an operation
 
-D2.2 anchors an operation rather than a color. Since the [pivot](./m2/d2.2/pivot.md), the model infers which op a line uses from a few solved examples, so the op has no word of its own, like the abstract concepts we care about in language models. The anchor lands at little cost to the task, and removing the anchor direction takes the op out gradually. Under the edit, the model moves its answers onto the other ops about as much as an ideal predictor would, though context by context it doesn't always pick the same ones. On the recipe of record, which pools the pull over blocks 1 to 3, the anchor held on every run at fresh seeds, the edit removes most of the op, and the other ops stay within the selectivity criterion on every seed. A model trained without the op lands only a little closer to the target null than the edited model, so most of the distance left is what a model of this size does on contexts like these. The [design doc](./m2/d2.2/design.md) has the recipe, the claims, and what comes next.
+D2.2 anchors an operation rather than a color. Since the [pivot](./m2/d2.2/pivot.md), the model infers which op a context uses from a few solved examples, so the op has no word of its own, like the abstract concepts we care about in language models. On the recipe of record the anchor held on every run at fresh seeds, at little cost to the task. Zeroing the anchored axis removed a median of 89% of `difference`, more where a context needed it more, and the other ops barely moved. It turns out the anchor finds the evidence for the op at the example answers, rather than the op itself, and a later block reads that evidence to answer the query. Linear erasers fitted after training on models without the anchor, and tuned per run, remove about as much about as cleanly; but with settings chosen on other runs, they carry over less well than the anchor, which did better with a single configuration over many seeds. The post is [Anchoring and removing an inferred concept in a transformer](https://www.lesswrong.com/posts/vHseiM5wgnJkD9gNw/anchoring-and-removing-an-inferred-concept-in-a-transformer), and the [design doc](./m2/d2.2/design.md) has the recipe, the claims, and what comes next. The plans are in the [post-hoc comparison](./m2/d2.2/post-hoc-comparison.md) and [post outline](./m2/d2.2/post-outline.md) pages.
+
+The reports the D2.2 post draws on most:
+
+- [Directions found after training, beside the anchor](./m2/post-hoc-compare/report.py): the preregistered comparison with the linear erasers.
+- [Fitters that edit every slice, with settings chosen on other runs](./m2/fitter-transfer/report.py): whether the erasers carry over to a new run.
+- [A model trained without `difference`](./m2/filtered-corpus/report.py): the reference model that never learns the op.
+- [What the edit changes at every position](./m2/edit-by-role/report.py): where in the context the edit acts.
+- [Why editing block 1 alone removes the op](./m2/block1-edit/report.py): which blocks write the evidence for the op, and which read it.
+- [What the edit misses in the low runs](./m2/low-runs/report.py): the evidence the model also keeps off the anchored axis.
+- [Fixed confirmation](./m2/fixed-confirm/report.py): the recipe of record, confirmed at eight fresh seeds.
 
 ### Removing *red*
 
 D2.1 anchored *red* but never removed it, so D2.2 began by removing it. Projecting out the anchor direction took *red* out, and took out more where the line was redder, at a small cost to lines with no red. Of the edits we tried, the plain projection stayed the best choice.
 
-<details markdown="1" open="true"><summary>Reports</summary>
+<details markdown="1"><summary>Reports</summary>
 
-- [2.2.1. Suppressing _red_ in the anchored transformer](./m2/ex-2.2.1/report.py)
+- [Suppressing _red_ in the anchored transformer](./m2/ex-2.2.1/report.py)
 
     Our first intervention on an anchored transformer: remove the anchor direction from the D2.1 models. _Red_ goes, more so the redder the line, and the damage stays within the bound the geometry sets in advance. A little of the cost lands on lines with no red, through the `+` and `=` tokens.
 
@@ -196,7 +214,7 @@ D2.1 anchored *red* but never removed it, so D2.2 began by removing it. Projecti
 
     <!-- mini:figures ./m2/ex-2.2.1/report.py -->
 
-- [2.2.2. A designed response to suppressing _red_](./m2/ex-2.2.2/report.py)
+- [A designed response to suppressing _red_](./m2/ex-2.2.2/report.py)
 
     We tried the fallback training from M1 on the transformer: a term that teaches the model to answer as though _red_ were _mid-gray_ once _red_ is removed. Every seed gives that answer under the edit it was trained with, though it carries over only partly to the plain projection. That edit also hurt lines with no red, in every anchored model, with or without the new term.
 
@@ -204,7 +222,7 @@ D2.1 anchored *red* but never removed it, so D2.2 began by removing it. Projecti
 
     <!-- mini:figures ./m2/ex-2.2.2/report.py -->
 
-- [2.2.8. A survey of the intervention operator on the stored ex-2.2.3 checkpoints](./m2/ex-2.2.8/report.py)
+- [A survey of the intervention operator on the stored ex-2.2.3 checkpoints](./m2/ex-2.2.8/report.py)
 
     A survey of edits on stored models, with no training. Projecting out the anchor direction everywhere was already selective enough. A threshold that spares weakly aligned states removed less _red_, and was no more selective that we could measure.
 
@@ -226,9 +244,9 @@ D2.1 anchored *red* but never removed it, so D2.2 began by removing it. Projecti
 
 Before we could anchor an op, the grammar needed more than one, so it grew from one op to eleven. We anchored *red* again at each step, and the recipe held. Removal was clean on every op but one, where the model kept about a quarter of the answers that needed red.
 
-<details markdown="1" open="true"><summary>Reports</summary>
+<details markdown="1"><summary>Reports</summary>
 
-- [2.2.3. The multi-op grammar, with _red_ anchored again](./m2/ex-2.2.3/report.py)
+- [The multi-op grammar, with _red_ anchored again](./m2/ex-2.2.3/report.py)
 
     The grammar grows to six ops (`mix`, `add`, `screen`, `multiply`, `lighten`, and `darken`), and we check the D2.1 recipe on it. The stronger anchor from the ex-2.1.11 survey put the anchor direction on the `=` and op-word tokens, so removing it broke lines with no red, and we stayed with the D2.1 recipe.
 
@@ -236,7 +254,7 @@ Before we could anchor an op, the grammar needed more than one, so it grew from 
 
     <!-- mini:figures ./m2/ex-2.2.3/report.py -->
 
-- [2.2.4. A scouting round before the anchored-op experiments](./m2/ex-2.2.4/report.py)
+- [A scouting round before the anchored-op experiments](./m2/ex-2.2.4/report.py)
 
     A scouting pass over candidate ops, with no training. Ops that act on hue, saturation, or value spread their answers through the color cube, and they are the first where the order of the operands matters. We proposed adding six new ops and dropping `add`.
 
@@ -244,7 +262,7 @@ Before we could anchor an op, the grammar needed more than one, so it grew from 
 
     <!-- mini:figures ./m2/ex-2.2.4/report.py -->
 
-- [2.2.5. A pilot of stochastic rounding](./m2/ex-2.2.5/report.py)
+- [A pilot of stochastic rounding](./m2/ex-2.2.5/report.py)
 
     A pilot of rounding answers at random, in proportion to where they fall between grid levels. The model learns the coin flip itself, so no model can match every rounded answer, and we score the probability it puts on the right answer instead. Anchoring is unaffected.
 
@@ -252,7 +270,7 @@ Before we could anchor an op, the grammar needed more than one, so it grew from 
 
     <!-- mini:figures ./m2/ex-2.2.5/report.py -->
 
-- [2.2.6. A pilot of the whole-span labeller](./m2/ex-2.2.6/report.py)
+- [A pilot of the whole-span labeller](./m2/ex-2.2.6/report.py)
 
     A pilot of a label that pulls the whole line rather than just the operands. Some of the pull moves onto the answer at no cost, but removing the anchor still leaves those answers as they were, because the model has already decided the answer one position earlier.
 
@@ -260,7 +278,7 @@ Before we could anchor an op, the grammar needed more than one, so it grew from 
 
     <!-- mini:figures ./m2/ex-2.2.6/report.py -->
 
-- [2.2.7. A pilot of the syntax embeddings](./m2/ex-2.2.7/report.py)
+- [A pilot of the syntax embeddings](./m2/ex-2.2.7/report.py)
 
     Removal costs something on lines with no red because the `=` and op-word tokens pick up part of the anchor direction. This pilot asks why. The output side of the shared token table puts it there. Giving the model a separate output table moves it off those tokens at no cost to the task.
 
@@ -268,7 +286,7 @@ Before we could anchor an op, the grammar needed more than one, so it grew from 
 
     <!-- mini:figures ./m2/ex-2.2.7/report.py -->
 
-- [2.2.9. The grammar handover](./m2/ex-2.2.9/report.py)
+- [The grammar handover](./m2/ex-2.2.9/report.py)
 
     The changes from the scouting round and the pilots, together: eleven ops, random rounding, the whole-line label, and a separate output table. _Red_ still lands and the task is unhurt. Removal was clean on eight of the eleven ops but fell short on three that take only the hue, saturation, or value of one operand, so we didn't adopt the combined setup as it stood.
 
@@ -276,7 +294,7 @@ Before we could anchor an op, the grammar needed more than one, so it grew from 
 
     <!-- mini:figures ./m2/ex-2.2.9/report.py -->
 
-- [2.2.10. Three reads before the handover re-run](./m2/ex-2.2.10/report.py)
+- [Three reads before the handover re-run](./m2/ex-2.2.10/report.py)
 
     The removal misses came from how we chose the lines to score: removal acts on _red_ like a change of hue, and the lines that missed needed only its saturation or brightness. We proposed choosing the scored lines by hue instead.
 
@@ -284,7 +302,7 @@ Before we could anchor an op, the grammar needed more than one, so it grew from 
 
     <!-- mini:figures ./m2/ex-2.2.10/report.py -->
 
-- [2.2.11. The handover re-run](./m2/ex-2.2.11/report.py)
+- [The handover re-run](./m2/ex-2.2.11/report.py)
 
     Ex-2.2.9 again at fresh seeds, with the scored lines chosen by hue. _Red_ lands, stays through training, and comes out cleanly on ten of the eleven ops. On `hue-hsv` the model keeps about a quarter of the answers that needed red, so we still didn't adopt the setup as it stood.
 
@@ -292,7 +310,7 @@ Before we could anchor an op, the grammar needed more than one, so it grew from 
 
     <!-- mini:figures ./m2/ex-2.2.11/report.py -->
 
-- [2.2.12. What the stream holds on `hue-hsv`, and a small recipe sweep](./m2/ex-2.2.12/report.py)
+- [What the stream holds on `hue-hsv`, and a small recipe sweep](./m2/ex-2.2.12/report.py)
 
     On `hue-hsv`, the answers that survive removal come from reds that lean neither toward orange nor toward pink, and the model rebuilds them inside its blocks after the edit. None of the changes to the recipe in a small sweep removed more.
 
@@ -300,7 +318,7 @@ Before we could anchor an op, the grammar needed more than one, so it grew from 
 
     <!-- mini:figures ./m2/ex-2.2.12/report.py -->
 
-- [2.2.13. Does a heavier anchor make the leftover predictable?](./m2/ex-2.2.13/report.py)
+- [Does a heavier anchor make the leftover predictable?](./m2/ex-2.2.13/report.py)
 
     Does a heavier anchor make the leftover on `hue-hsv` the same size every time, so we could measure it once and subtract it? It doesn't: across a wide range, the anchor weight hardly changes anything. Anchoring _red_ to a plane instead of a single direction made the leftover a little smaller, but not by enough to justify the extra room, so the leftover stays a known side effect.
 
@@ -330,9 +348,9 @@ Before we could anchor an op, the grammar needed more than one, so it grew from 
 
 Ex-2.2.14 anchored the op `difference`, and it landed, but almost entirely on the *word* `difference`, so removing it would be hard to tell apart from deleting the word. The concepts we care about in language models mostly have no word of their own, so we took the op words out: each line now shows a few solved examples and a query, and the model has to infer the op.
 
-<details markdown="1" open="true"><summary>Reports</summary>
+<details markdown="1"><summary>Reports</summary>
 
-- [2.2.14. Anchoring an operation](./m2/ex-2.2.14/report.py)
+- [Anchoring an operation](./m2/ex-2.2.14/report.py)
 
     Our first anchored operation: `difference` in place of _red_. It lands more firmly than _red_ did and costs the task nothing, and every other op anchors the same way. But nearly all of it sits on the word `difference` itself, and little reaches the positions where the op is used.
 
@@ -340,7 +358,7 @@ Ex-2.2.14 anchored the op `difference`, and it landed, but almost entirely on th
 
     <!-- mini:figures ./m2/ex-2.2.14/report.py -->
 
-- [2.2.15. Lines cut short by the training window](./m2/ex-2.2.15/report.py)
+- [Lines cut short by the training window](./m2/ex-2.2.15/report.py)
 
     Training windows cut lines at their edges, and the anchor asked the visible part of a cut line to carry the whole label, even when it couldn't see the op word. Those cut lines are why the first operand leans toward the anchor, and skipping them removes the lean, so later experiments pull whole lines only.
 
@@ -358,9 +376,9 @@ Ex-2.2.14 anchored the op `difference`, and it landed, but almost entirely on th
 
 Once the op had no word, the first question was whether an un-anchored model could learn the task at all. At first it got a little under halfway from guessing to the best possible score. Changes to training and a smaller set of ops brought it to about nine tenths of the way.
 
-<details markdown="1" open="true"><summary>Reports</summary>
+<details markdown="1"><summary>Reports</summary>
 
-- [2.2.16. The in-context grammar pilot](./m2/ex-2.2.16/report.py)
+- [The in-context grammar pilot](./m2/ex-2.2.16/report.py)
 
     The first experiment on the new grammar, where the model infers the op from a few solved examples. Every control got a little under halfway from guessing to the best possible score, so the pilot stopped before anything was anchored.
 
@@ -368,7 +386,7 @@ Once the op had no word, the first question was whether an un-anchored model cou
 
     <!-- mini:figures ./m2/ex-2.2.16/report.py -->
 
-- [2.2.17. The center control plateau](./m2/ex-2.2.17/report.py)
+- [The center control plateau](./m2/ex-2.2.17/report.py)
 
     More training steps, a lower learning rate, and a mask that stops each line attending to earlier ones took the control most of the way to its target, and then it leveled off. It does as well as an ideal predictor where the examples leave the op uncertain, and falls short where they settle it.
 
@@ -376,7 +394,7 @@ Once the op had no word, the first question was whether an un-anchored model cou
 
     <!-- mini:figures ./m2/ex-2.2.17/report.py -->
 
-- [2.2.18. Dropping ops with similar answers](./m2/ex-2.2.18/report.py)
+- [Dropping ops with similar answers](./m2/ex-2.2.18/report.py)
 
     Dropping four ops whose answers often coincide with another op raised the best possible score, and the model came closer to it than any run before. Most of the gain came from dropping ops that round at random.
 
@@ -384,7 +402,7 @@ Once the op had no word, the first question was whether an un-anchored model cou
 
     <!-- mini:figures ./m2/ex-2.2.18/report.py -->
 
-- [2.2.19. Training length and seeds for the seven-op set](./m2/ex-2.2.19/report.py)
+- [Training length and seeds for the seven-op set](./m2/ex-2.2.19/report.py)
 
     Half the training length keeps most of the skill of the full recipe, a little short of what we asked for. A [follow-up](./m2/ex-2.2.19/calibration.py) finds the model overconfident where the examples fit several ops.
 
@@ -392,7 +410,7 @@ Once the op had no word, the first question was whether an un-anchored model cou
 
     <!-- mini:figures ./m2/ex-2.2.19/report.py -->
 
-- [2.2.20. A high-rate head start before the recipe schedule](./m2/ex-2.2.20/report.py)
+- [A high-rate head start before the recipe schedule](./m2/ex-2.2.20/report.py)
 
     A short burst at a higher learning rate before the usual schedule kept no more of the skill than the plain run, so the plain schedule stays.
 
@@ -406,9 +424,9 @@ Once the op had no word, the first question was whether an un-anchored model cou
 
 With the control near its best, we anchored `difference` on the new grammar. The anchor settles on the example answers, where the context shows the most about the op. Removing the anchor direction everywhere takes `difference` out gradually. At first the edit spilled onto the other ops on most fully trained runs. The spill came from a stand-in for the op in the color embedding table, where there is no context yet to infer it from. With the pull kept off the first two slices and the anti-subspace weight held high there, the edit removes `difference` and leaves the other ops within the criterion on every fresh seed. That recipe, `falloff`, was the recipe of record until late October.
 
-<details markdown="1" open="true"><summary>Reports</summary>
+<details markdown="1"><summary>Reports</summary>
 
-- [2.2.21. The in-context grammar pilot, on the reworked recipe](./m2/ex-2.2.21/report.py)
+- [The in-context grammar pilot, on the reworked recipe](./m2/ex-2.2.21/report.py)
 
     We anchored `difference` on the reworked recipe. The anchor sits on the example answers, and hardly at all where the query answer is predicted. With the pull capped, so that it stops once a state is close to the anchor direction, an edit at every position takes `difference` out gradually and leaves the other ops as they were.
 
@@ -416,7 +434,7 @@ With the control near its best, we anchored `difference` on the new grammar. The
 
     <!-- mini:figures ./m2/ex-2.2.21/report.py -->
 
-- [2.2.22. Localized by depth, various pull caps, and contexts of varying length](./m2/ex-2.2.22/report.py)
+- [Localized by depth, various pull caps, and contexts of varying length](./m2/ex-2.2.22/report.py)
 
     A scout of three changes to the capped recipe: keeping the pull off some depths, other caps, and contexts with varying numbers of examples. None improved it. Keeping the pull off some depths made the edit spill onto other ops, the cap made no steady difference, and varying the number of examples cost a little skill. Pooled over contexts, the edited model answers about as an ideal predictor without `difference` would, though context by context it gets less than half of the way there.
 
@@ -424,7 +442,7 @@ With the control near its best, we anchored `difference` on the new grammar. The
 
     <!-- mini:figures ./m2/ex-2.2.22/report.py -->
 
-- [2.2.23. The slow seeds, trained for longer](./m2/ex-2.2.23/report.py)
+- [The slow seeds, trained for longer](./m2/ex-2.2.23/report.py)
 
     A scout of the runs that miss the second rise in task skill. At 200 epochs a few anchored runs missed it, and at 400 every run made it and ended alike. The edit spills onto other ops on nearly every run that learned the HSV ops, and on none of the half-trained runs, so the clean edits of earlier experiments came mostly from half-trained runs. Training keeps every run, at 400 epochs.
 
@@ -502,7 +520,7 @@ With the control near its best, we anchored `difference` on the new grammar. The
 
 With `falloff` in hand, we looked at what the edit does beyond removal and spill, and at the baseline the edit is measured against. The edit stays within the bound the geometry sets, and lands about half of the way to the target null. The anchor does not rely on e₁ being a coordinate axis, but the comparison with the control did, so the baseline is now the median over the other axes of the run.
 
-<details markdown="1" open="true"><summary>Reports</summary>
+<details markdown="1"><summary>Reports</summary>
 
 - [What the edit does on the recipe of record](./m2/edit-effects/report.py)
 
@@ -636,7 +654,7 @@ With `falloff` in hand, we looked at what the edit does beyond removal and spill
 
 ### The recipe of record, scored for the post
 
-With `τ_ℓ fixed` adopted, we gave it the full set of measurements and a reference model trained without the op. The edit does on `τ_ℓ fixed` what it did on `falloff`, and a model that never learned `difference` lands only a little closer to the target null than the edited model. The last piece before the post is a comparison with directions found after training, planned in the [post-hoc comparison](./m2/d2.2/post-hoc-comparison.md) page.
+With `τ_ℓ fixed` adopted, we gave it the full set of measurements, a reference model trained without the op, and a few checks on its settings. The edit does on `τ_ℓ fixed` what it did on `falloff`, and changes the loss almost exclusively at the answers of `difference` contexts. A model that never learned `difference` lands only a little closer to the target null than the edited model. Holding one label draw for the whole run leaves a few runs low, by chance as far as we can tell. The depth falloff of the anti weight stays, and the end anneal was dropped.
 
 <details markdown="1" open="true"><summary>Reports</summary>
 
@@ -664,6 +682,22 @@ With `τ_ℓ fixed` adopted, we gave it the full set of measurements and a refer
 
     <!-- mini:figures ./m2/filtered-corpus/report.py -->
 
+- [What the edit changes at every position](./m2/edit-by-role/report.py)
+
+    The edit scored at every position of the context. Beyond the query, it changes the loss almost exclusively at the answers of `difference` contexts, and from the second example on it takes those answers most of the way to the model trained without `difference`. Before any example, the guess the model makes about `difference` stays mostly in place.
+
+    <span class="tags">`reanalysis` `in-context` `intervention`</span>
+
+    <!-- mini:figures ./m2/edit-by-role/report.py -->
+
+- [Fixed labels](./m2/fixed-labels/report.py)
+
+    One label draw held fixed for the whole run, in place of a fresh draw on each visit to a context. The anchor holds at every rate we tried, but a few runs end with much less removal, and which runs those are looks like chance.
+
+    <span class="tags">`in-context` `anchoring` `labeller` `seed-sensitivity`</span>
+
+    <!-- mini:figures ./m2/fixed-labels/report.py -->
+
 - [What the edit misses in the low runs](./m2/low-runs/report.py)
 
     A few runs trained with one label draw held for the run end with the edit removing much less of `difference`, and a twin trained again from the same labels, seed, and batches matches each in loss and alignment and still removes the op well. A re-analysis of 48 stored checkpoints: every run also writes, off the anchored axis, whether each example fits the op, and in a low run the reader blocks take part of that judgement from copies the edit never touches, at the answers or at the other example positions. The low runs peak lower and give back more while the anti weight anneals.
@@ -680,6 +714,22 @@ With `τ_ℓ fixed` adopted, we gave it the full set of measurements and a refer
 
     <!-- mini:figures ./m2/paired-runs/report.py -->
 
+- [Flat anti weight](./m2/flat-anti/report.py)
+
+    The anti-subspace weight held the same at every slice, in place of the falloff with depth. A weight of 0.17 did about as well as the recipe, a higher one cost removal on some seeds, and lower ones spilled on one run in eight. A flat weight works only in a narrow band, so the falloff stays.
+
+    <span class="tags">`in-context` `anchoring` `schedules`</span>
+
+    <!-- mini:figures ./m2/flat-anti/report.py -->
+
+- [Cooldown](./m2/cooldown/report.py)
+
+    Eight runs branched at the start of the end anneal, one branch with it and one without. The two ended the same on every measurement we take, so the end anneal was dropped from the recipe.
+
+    <span class="tags">`in-context` `schedules`</span>
+
+    <!-- mini:figures ./m2/cooldown/report.py -->
+
 - [D2.2 figures for the post](./m2/d2.2/report.py)
 
     Figures for the post on D2.2, drawn from the reports above. It starts with the pooling diagram of ex-2.1.9, redrawn with the pool over slices added.
@@ -687,5 +737,29 @@ With `τ_ℓ fixed` adopted, we gave it the full set of measurements and a refer
     <span class="tags">`figures` `blog-post`</span>
 
     <!-- mini:figures ./m2/d2.2/report.py -->
+
+</details>
+
+### Directions found after training
+
+The last question before the post was whether the anchor was needed. We fitted linear erasers (the difference in means, a ridge probe, LEACE, and INLP) on the controls, which were trained without the anchor, and scored their edits the same way as the anchored edit. Tuned per run, the best of them removed about as much of the op as the anchor, about as cleanly on most runs. With settings chosen on other runs they carried over less well: an edit at one slice can miss the slice where a run holds the op, and an edit at every slice spills at the early slices.
+
+<details markdown="1" open="true"><summary>Reports</summary>
+
+- [Directions found after training, beside the anchor](./m2/post-hoc-compare/report.py)
+
+    The preregistered comparison of the anchored edit with edits along directions fitted on the controls, each tuned per run and scored the same way as the anchor. Given role labels, the fitters remove more than the anchored edit within the same spill limit, mostly by editing the example answers, a role a real corpus does not label. Without role labels, the best of them removes about as much as the anchor and spills past the criterion on a few more runs.
+
+    <span class="tags">`preregistered` `post-hoc` `intervention` `baselines`</span>
+
+    <!-- mini:figures ./m2/post-hoc-compare/report.py -->
+
+- [Fitters that edit every slice, with settings chosen on other runs](./m2/fitter-transfer/report.py)
+
+    With settings chosen on seven runs, a fitter that edits one slice missed the eighth, which holds the op a slice earlier. Given the shape of the anchored edit, a direction fitted and edited at every slice, three of the four fitters removed only a small part of the op on nearly every run, because the edits at the early slices spill. Leaving out the embedding lets the probe carry over on all but one run, with less removal than the anchor.
+
+    <span class="tags">`reanalysis` `post-hoc` `intervention` `seed-sensitivity`</span>
+
+    <!-- mini:figures ./m2/fitter-transfer/report.py -->
 
 </details>
