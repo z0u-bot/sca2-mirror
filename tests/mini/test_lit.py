@@ -874,3 +874,32 @@ class TestMarkdownPage:
         assert 'id="provenance--cost"' in html  # GitHub keeps both hyphens; check_md_links validates against them
         assert "<dt>Ops</dt>" in html and "<dd>Seven of them.</dd>" in html
         assert (tmp_path / "out" / "index.md").read_text() == md.read_text()
+
+    def test_front_matter_is_metadata(self, tmp_path):
+        md = tmp_path / "paper.md"
+        md.write_text("---\ntitle: A paper\nglossary: off\n---\n# Heading\n\nBody.\n")
+        doc = parse(md)
+        assert doc.meta == {"title": "A paper", "glossary": "off"}
+        assert doc.segments == (Prose("# Heading\n\nBody.\n", 5),)
+        assert doc.title == "A paper" and not doc.shared_glossary
+
+    def test_an_opening_rule_is_not_front_matter(self, tmp_path):
+        """A ``---`` pair around ordinary prose is two rules, not front matter."""
+        md = tmp_path / "page.md"
+        md.write_text("---\nSome prose, not a key.\n\n---\n")
+        doc = parse(md)
+        assert doc.meta == {} and doc.segments == (Prose(md.read_text(), 1),) and doc.shared_glossary
+
+    def test_glossary_off_drops_the_shared_glossary(self, tmp_path):
+        """The shared glossary annotates a page unless its front matter turns it off; the page's own glossary still applies."""
+        (tmp_path / "pyproject.toml").write_text("")
+        (tmp_path / "docs").mkdir()
+        (tmp_path / "docs" / "glossary.md").write_text("Alignment\n:   How far a state points along an axis.\n")
+        body = "# Paper\n\nWe measure alignment and drift.\n\n## Glossary\n\nDrift\n:   How far a thing wanders.\n"
+        md = tmp_path / "docs" / "paper.md"
+        md.write_text(body)
+        html = render(md, out_dir=tmp_path / "on").html
+        assert "How far a state points" in html and "How far a thing wanders" in html
+        md.write_text("---\nglossary: off\n---\n" + body)
+        html = render(md, out_dir=tmp_path / "off").html
+        assert "How far a state points" not in html and "How far a thing wanders" in html

@@ -1,7 +1,8 @@
 ---
-status: open
+status: done
 tags: [print, glossary]
 opened: 2026-12-04
+closed: 2026-12-08
 ---
 # Print a page without the shared glossary
 
@@ -10,3 +11,7 @@ opened: 2026-12-04
 A page could opt out, either with a front-matter key (`glossary: off`) or with a `./go render` flag, so that a paper converted from arXiv (`tools/arxiv-print/` in the project's shared folder) prints with its local terms only. Pages outside `docs/` could also default to no shared glossary, since they are not ours to annotate; that may be the simpler rule, as long as our own drafts in the shared folder can still turn it on.
 
 Related: [break-long-sections-at-subsections](./break-long-sections-at-subsections.md), the other change that the paper prints asked for.
+
+## Notes
+
+**2026-12-08, tech debt** — Done as a front-matter key. A Markdown page may now open with a `---` block of `key: value` lines, which `mini.lit` takes as its metadata and leaves out of the prose, and `glossary: off` there drops the shared glossary (`Document.shared_glossary`). The page keeps the definitions it gives itself. A literate script opts out the same way, with a `# glossary: off` header. The key sits in the page rather than on the command line, so the review print, its `--since` baseline, the site build and `./go serve` all agree. Pages outside `docs/` still get the shared glossary by default, since our own drafts in the shared folder want it. `tools/arxiv-print/tex2md.py` in the shared folder doesn't write the key yet; adding `---\nglossary: off\n---\n` to the head it writes would cover the paper prints.
