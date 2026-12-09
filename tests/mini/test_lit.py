@@ -801,7 +801,7 @@ class TestServe:
 
         monkeypatch.setattr(serve, "PARTIAL_AFTER", 0)
         monkeypatch.setattr(serve, "render", fake_render)
-        monkeypatch.setattr(serve, "compose", lambda woven, extra_body: (f"<p>{woven.name}</p>",))
+        monkeypatch.setattr(serve, "compose", lambda woven, extra_body, **kw: (f"<p>{woven.name}</p>",))
         monkeypatch.setattr(serve, "_report", lambda r: None)
 
         site = serve._Site(tmp_path)
@@ -877,29 +877,56 @@ class TestMarkdownPage:
 
     def test_front_matter_is_metadata(self, tmp_path):
         md = tmp_path / "paper.md"
-        md.write_text("---\ntitle: A paper\nglossary: off\n---\n# Heading\n\nBody.\n")
+        md.write_text("---\ntitle: A paper\nshared-glossary: off\n---\n# Heading\n\nBody.\n")
         doc = parse(md)
-        assert doc.meta == {"title": "A paper", "glossary": "off"}
+        assert doc.meta == {"title": "A paper", "shared-glossary": "off"}
         assert doc.segments == (Prose("# Heading\n\nBody.\n", 5),)
-        assert doc.title == "A paper" and not doc.shared_glossary
+        assert doc.title == "A paper" and doc.shared_glossary is False
 
     def test_an_opening_rule_is_not_front_matter(self, tmp_path):
         """A ``---`` pair around ordinary prose is two rules, not front matter."""
         md = tmp_path / "page.md"
         md.write_text("---\nSome prose, not a key.\n\n---\n")
         doc = parse(md)
-        assert doc.meta == {} and doc.segments == (Prose(md.read_text(), 1),) and doc.shared_glossary
+        assert doc.meta == {} and doc.segments == (Prose(md.read_text(), 1),) and doc.shared_glossary is None
 
-    def test_glossary_off_drops_the_shared_glossary(self, tmp_path):
-        """The shared glossary annotates a page unless its front matter turns it off; the page's own glossary still applies."""
+
+class TestSharedGlossary:
+    """Whether the shared glossary annotates a page: the command line, else the page, else where the page lives."""
+
+    @pytest.fixture
+    def project(self, tmp_path):
         (tmp_path / "pyproject.toml").write_text("")
         (tmp_path / "docs").mkdir()
         (tmp_path / "docs" / "glossary.md").write_text("Alignment\n:   How far a state points along an axis.\n")
-        body = "# Paper\n\nWe measure alignment and drift.\n\n## Glossary\n\nDrift\n:   How far a thing wanders.\n"
-        md = tmp_path / "docs" / "paper.md"
-        md.write_text(body)
-        html = render(md, out_dir=tmp_path / "on").html
-        assert "How far a state points" in html and "How far a thing wanders" in html
-        md.write_text("---\nglossary: off\n---\n" + body)
-        html = render(md, out_dir=tmp_path / "off").html
-        assert "How far a state points" not in html and "How far a thing wanders" in html
+        (tmp_path / "shared").mkdir()
+        return tmp_path
+
+    BODY = "# Paper\n\nWe measure alignment and drift.\n\n## Glossary\n\nDrift\n:   How far a thing wanders.\n"
+
+    def _notes(self, md: Path, **kw) -> bool:
+        """Whether *md* renders with the shared glossary's note; the page's own note is there either way."""
+        html = render(md, out_dir=md.parent / f"out-{md.stem}", **kw).html
+        assert "How far a thing wanders" in html
+        return "How far a state points" in html
+
+    @pytest.mark.parametrize("front", ["", "---\nshared-glossary: on\n---\n", "---\nshared-glossary: off\n---\n"])
+    @pytest.mark.parametrize("where", ["docs", "shared"])
+    def test_precedence(self, project, where, front):
+        md = project / where / "paper.md"
+        md.write_text(front + self.BODY)
+        own = {"": where == "docs", "---\nshared-glossary: on\n---\n": True}.get(front, False)
+        assert self._notes(md) is own  # the page's say, else its location
+        assert self._notes(md, shared_glossary=True) is True  # the command line beats both
+        assert self._notes(md, shared_glossary=False) is False
+
+    def test_a_script_header_sets_it(self, project):
+        script = project / "shared" / "note.py"
+        script.write_text('# shared-glossary: on\n"""We measure alignment."""\n')
+        assert "How far a state points" in render(script, out_dir=project / "out").html
+
+    def test_an_unknown_value_is_an_error(self, project):
+        md = project / "docs" / "paper.md"
+        md.write_text("---\nshared-glossary: no\n---\n" + self.BODY)
+        with pytest.raises(ValueError, match="use on or off"):
+            render(md, out_dir=project / "out")

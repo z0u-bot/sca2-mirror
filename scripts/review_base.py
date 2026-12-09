@@ -5,7 +5,7 @@ A reader reviews a report on paper, rounds apart, and from the second round on w
 
 The export is of the results the store holds now: a report reads its results through refs that a re-run overwrites, so after a re-run the baseline's numbers are today's and a line whose number changed with it gets no bar. The reader's marks are about the prose, so this is accepted. The checkout shares this project's ``.mini/store``, its cache, and the weave cache (symlinks), so nothing is downloaded or woven twice.
 
-A baseline lands at ``.mini/review/<sha>/<key>/`` and is kept, so the next print against the same ref reuses it (nothing prunes them; ``rm -r .mini/review`` when they pile up). A report that did not exist at *ref* has none, and its print carries no marks.
+A baseline lands at ``.mini/review/<sha>/<key>/`` and is kept, so the next print of a report against the same ref reuses it; nothing prunes them (``rm -r .mini/review`` when they pile up). A Markdown page's baseline is woven afresh each time instead (:func:`render_md_at`). A report that did not exist at *ref* has none, and its print carries no marks.
 
 A Markdown draft with no commit to name can be marked against an earlier copy of itself instead (``--since FILE``, :func:`export_file`).
 """
@@ -81,31 +81,28 @@ def export_at(sha: str, reports: list[Path]) -> None:
         git("worktree", "remove", "--force", str(checkout))
 
 
-def render_md_at(sha: str, page: Path) -> None:
-    """Weave Markdown *page* as it was at *sha* into :func:`baseline_dir`, unless it is already there.
+def render_md_at(sha: str, page: Path, *, shared_glossary: bool | None = None) -> None:
+    """Weave Markdown *page* as it was at *sha* into :func:`baseline_dir`.
 
-    A Markdown page has no cells and reads no results, so there is nothing for a checkout to run: its old text goes through today's weave (:mod:`mini.lit`), and the two pages differ only where the text does.
+    A Markdown page has no cells and reads no results, so there is nothing for a checkout to run: its old text goes through today's weave (:mod:`mini.lit`), with the print's own *shared_glossary* override, and the two pages differ only where the text does. It is woven afresh each time, since that takes a moment and a kept one could carry another print's glossary setting.
     """
     rel = page.resolve().relative_to(ROOT).as_posix()
     dest = baseline_dir(sha, export_key(page))
-    if (dest / "index.html").is_file():
-        print(f"  baseline {rel} @ {sha[:7]}: already rendered")
-        return
     try:
         text = git("show", f"{sha}:{rel}")
     except subprocess.CalledProcessError:
         print(f"  baseline {rel} @ {sha[:7]}: not in that commit, so its print is unmarked")
         return
-    _weave_md(page, text, dest)
+    _weave_md(page, text, dest, shared_glossary=shared_glossary)
     print(f"  baseline {rel} @ {sha[:7]} -> {dest.relative_to(ROOT)}")
 
 
-def _weave_md(page: Path, text: str, dest: Path) -> None:
-    """Weave *text* as Markdown page *page* through today's code, into ``dest/index.html``."""
+def _weave_md(page: Path, text: str, dest: Path, *, shared_glossary: bool | None = None) -> None:
+    """Weave *text* as Markdown page *page* through today's code, into ``dest/index.html``; *shared_glossary* is the print's override (:func:`mini.lit.render.uses_shared_glossary`)."""
     from mini.lit.document import Runner, parse
     from mini.lit.render import compose
 
-    html, _ = compose(Runner(page).weave(parse(page, text)))
+    html, _ = compose(Runner(page).weave(parse(page, text)), shared_glossary=shared_glossary)
     dest.mkdir(parents=True, exist_ok=True)
     (dest / "index.html").write_text(html, "utf-8")
 
@@ -115,7 +112,7 @@ def file_slot(earlier: Path) -> str:
     return "file-" + hashlib.sha256(earlier.read_bytes()).hexdigest()[:16]
 
 
-def export_file(earlier: Path, page: Path) -> Path:
+def export_file(earlier: Path, page: Path, *, shared_glossary: bool | None = None) -> Path:
     """Weave *earlier*, an earlier copy of Markdown *page*, into :func:`baseline_dir` as the baseline its print is marked against, and return the directory.
 
     For a draft with no commit to name: an agent keeps numbered copies (``draft-1.md``, ``draft-2.md``) and prints the second ``--since`` the first. The copy is woven by today's code as if it were *page*, so the two pages differ only where the text does. It is woven afresh each time (no reuse, unlike a ref's baseline), since a file can change under the same name. Its images are not bundled here; the caller does that, as it does for the current page.
@@ -124,7 +121,7 @@ def export_file(earlier: Path, page: Path) -> Path:
     """
     dest = baseline_dir(file_slot(earlier), export_key(page))
     shutil.rmtree(dest, ignore_errors=True)
-    _weave_md(page, earlier.read_text("utf-8"), dest)
+    _weave_md(page, earlier.read_text("utf-8"), dest, shared_glossary=shared_glossary)
     print(f"  baseline {earlier} -> {dest}")
     return dest
 

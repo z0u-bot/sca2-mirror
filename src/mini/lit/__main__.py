@@ -8,6 +8,10 @@ import time
 from pathlib import Path
 
 FORMATS = (".md", ".html", ".pdf")
+GLOSSARY_HELP = (
+    "annotate the page from the shared glossary (docs/glossary.md), or not, whatever the page says; "
+    "by default a page's 'shared-glossary: on|off' decides, else it is on under docs/ and off elsewhere"
+)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -27,16 +31,18 @@ def main(argv: list[str] | None = None) -> int:
         metavar="FILE",
         help="an output file: .md, .html, or .pdf (printed with headless Chromium, a few seconds more); repeat for several",
     )
+    r.add_argument("--shared-glossary", action=argparse.BooleanOptionalAction, default=None, help=GLOSSARY_HELP)
     s = sub.add_parser("serve", help="watch the script, re-render on save, and serve it with live reload")
     s.add_argument("doc", type=Path)
     s.add_argument("-o", "--out", type=Path, default=None, help="output directory (default .mini/lit-live/<key>/)")
     s.add_argument("--port", type=int, default=8765)
+    s.add_argument("--shared-glossary", action=argparse.BooleanOptionalAction, default=None, help=GLOSSARY_HELP)
     args = ap.parse_args(argv)
 
     if args.cmd == "serve":
         from mini.lit.serve import serve
 
-        serve(args.doc, out_dir=args.out, port=args.port)
+        serve(args.doc, out_dir=args.out, port=args.port, shared_glossary=args.shared_glossary)
         return 0
 
     from mini.lit.render import render, write_outputs
@@ -44,7 +50,7 @@ def main(argv: list[str] | None = None) -> int:
     if bad := [o for o in args.out if o.suffix not in FORMATS]:
         ap.error(f"-o {bad[0]}: unknown format {bad[0].suffix or '(no extension)'!r}; use one of {', '.join(FORMATS)}")
     t0 = time.perf_counter()
-    res = render(args.doc, out_dir=args.out[0].resolve().parent, write=False)
+    res = render(args.doc, out_dir=args.out[0].resolve().parent, write=False, shared_glossary=args.shared_glossary)
     w = res.woven
     for o in w.errors:
         print(f"error in cell at line {o.cell.line}:\n{o.error}", file=sys.stderr)

@@ -179,9 +179,10 @@ class _Server(ThreadingHTTPServer):
 class _Builder:
     """One build at a time: weave, publishing a partial page when a cell is slow, then the final page."""
 
-    def __init__(self, doc: Path, site: _Site) -> None:
+    def __init__(self, doc: Path, site: _Site, *, shared_glossary: bool | None = None) -> None:
         self.doc = doc
         self.site = site
+        self.shared_glossary = shared_glossary  # the command line's override (mini.lit.render.uses_shared_glossary)
         self.runner = None
         self._timer: threading.Timer | None = None
         self._live = False  # whether a pending partial may still publish
@@ -200,7 +201,7 @@ class _Builder:
         with self.site.lock:
             if not self._live:  # the build finished first
                 return
-            self.site.publish(lambda reload: compose(woven, extra_body=reload)[0])
+            self.site.publish(lambda reload: compose(woven, extra_body=reload, shared_glossary=self.shared_glossary)[0])
         cell = woven.running
         print(
             f"{self.doc.name}: running the cell at line {cell.line if cell else '?'}, page shows the rest", flush=True
@@ -210,7 +211,13 @@ class _Builder:
         self._live = True
         try:
             r = render(
-                self.doc, out_dir=self.site.out, live=True, runner=self.runner, write=False, partial=self._partial
+                self.doc,
+                out_dir=self.site.out,
+                live=True,
+                runner=self.runner,
+                write=False,
+                partial=self._partial,
+                shared_glossary=self.shared_glossary,
             )
             self.runner = r.runner
         finally:
@@ -218,7 +225,10 @@ class _Builder:
                 self._live = False
             if self._timer is not None:
                 self._timer.cancel()
-        self.site.publish(lambda reload: compose(r.woven, extra_body=reload)[0], markdown=r.woven.markdown)
+        self.site.publish(
+            lambda reload: compose(r.woven, extra_body=reload, shared_glossary=self.shared_glossary)[0],
+            markdown=r.woven.markdown,
+        )
         _report(r)
 
 
@@ -251,7 +261,13 @@ def _watch(doc: Path, builder: _Builder, poll: float) -> None:
 
 
 def serve(
-    doc: Path | str, *, out_dir: Path | None = None, port: int = 8765, host: str = "127.0.0.1", poll: float = 0.25
+    doc: Path | str,
+    *,
+    out_dir: Path | None = None,
+    port: int = 8765,
+    host: str = "127.0.0.1",
+    poll: float = 0.25,
+    shared_glossary: bool | None = None,
 ) -> None:
     doc = Path(doc).resolve()
     out = (out_dir or output_dir(doc, live=True)).resolve()
@@ -259,7 +275,9 @@ def serve(
     site = _Site(out)
     placeholder = f"<!doctype html><meta charset=utf-8><title>{html.escape(doc.name)}</title><p>Rendering {html.escape(doc.name)}…</p>"
     site.publish(lambda reload: placeholder + reload)
-    threading.Thread(target=_watch, args=(doc, _Builder(doc, site), poll), daemon=True).start()
+    threading.Thread(
+        target=_watch, args=(doc, _Builder(doc, site, shared_glossary=shared_glossary), poll), daemon=True
+    ).start()
     handler = type("Handler", (_Handler,), {"site": site})
     server = _Server((host, port), bind(handler, directory=str(out)))
     print(f"Serving {doc.name} at http://localhost:{port}  (Ctrl-C to stop)", flush=True)

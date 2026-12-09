@@ -95,9 +95,20 @@ class Document:
         return self.meta.get("code") == "show"
 
     @property
-    def shared_glossary(self) -> bool:
-        """Whether the project's shared glossary annotates this document: ``glossary: off`` opts out, for a page whose terms are not ours to define (a third-party paper), which then carries its own definitions only."""
-        return self.meta.get("glossary") != "off"
+    def shared_glossary(self) -> bool | None:
+        """What the document says about the project's shared glossary: ``shared-glossary: on`` or ``off``, or ``None`` when it leaves that to where it lives (:func:`mini.lit.render.uses_shared_glossary`).
+
+        A page whose terms are not ours to define (a third-party paper) turns it off, and then carries its own definitions only.
+        """
+        match self.meta.get("shared-glossary"):
+            case None:
+                return None
+            case "on":
+                return True
+            case "off":
+                return False
+            case other:
+                raise ValueError(f"{self.path}: shared-glossary: {other!r}; use on or off")
 
 
 def parse(path: Path | str, text: str | None = None) -> Document:

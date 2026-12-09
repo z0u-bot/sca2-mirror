@@ -1,6 +1,7 @@
 import re
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -122,3 +123,30 @@ def test_since_names_a_file_or_a_ref(render_report, tmp_path: Path, monkeypatch,
     monkeypatch.setattr(sys, "argv", [*argv, "no-such-ref-or-file"])
     with pytest.raises(SystemExit, match="unknown git ref"):
         render_report.main()
+
+
+def test_the_baseline_gets_the_print_glossary_setting(render_report, tmp_path: Path, monkeypatch):
+    """`--no-shared-glossary` reaches the `--since` baseline as well as the print, so no bar marks a note that only the setting took away."""
+    review_base = sys.modules["review_base"]
+    (tmp_path / "pyproject.toml").write_text("")
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "glossary.md").write_text("Alignment\n:   How far a state points along an axis.\n")
+    page = tmp_path / "docs" / "paper.md"
+    page.write_text("# Paper\n\nNew alignment.\n")
+    monkeypatch.setattr(review_base, "ROOT", tmp_path)
+    monkeypatch.setattr(review_base, "git", lambda *args, **kw: "# Paper\n\nOld alignment.\n")
+    monkeypatch.setattr(review_base, "baseline_dir", lambda sha, key: tmp_path / "base" / key)
+    printed = {}
+    monkeypatch.setattr(render_report, "render", lambda doc, **kw: printed.update(kw) or SimpleNamespace(out_dir=None))
+    render_report.export_for_review(page, "f" * 40, None, shared_glossary=False)
+    assert printed == {"shared_glossary": False}
+    html = (tmp_path / "base" / "paper" / "index.html").read_text()
+    assert "Old alignment." in html and "How far a state points" not in html
+
+
+def test_a_script_pdf_takes_no_glossary_switch(render_report, monkeypatch, capsys):
+    """A report script's PDF comes from its export bundle, and its baseline from an older commit's code, so only its header sets the glossary."""
+    monkeypatch.setattr(sys, "argv", ["render_report.py", "docs/x/report.py", "-o", "x.pdf", "--no-shared-glossary"])
+    with pytest.raises(SystemExit):
+        render_report.main()
+    assert "follows its '# shared-glossary: on|off' header" in capsys.readouterr().err

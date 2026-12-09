@@ -19,6 +19,7 @@ from mini.lit.page import page, to_html
 from mini.reports import (
     Publisher,
     export_key,
+    in_shared_docs,
     link_externalized,
     mark_verdicts,
     report_glossary,
@@ -27,7 +28,7 @@ from mini.reports import (
 )
 from mini.runs import data_root
 
-__all__ = ["render", "compose", "Rendered", "write_outputs", "output_dir"]
+__all__ = ["render", "compose", "uses_shared_glossary", "Rendered", "write_outputs", "output_dir"]
 
 
 def output_dir(doc: Path, *, live: bool = False) -> Path:
@@ -58,13 +59,23 @@ class Rendered:
             _write(self.out_dir / "index.md", link_externalized(self.woven.markdown))
 
 
-def compose(woven: Woven, *, extra_body: str = "") -> tuple[str, float]:
+def uses_shared_glossary(doc: Document, override: bool | None = None) -> bool:
+    """Whether the project's shared glossary annotates *doc*: as *override* says (a command-line switch), else as the document says (:attr:`Document.shared_glossary`), else on for a page under its project's ``docs/`` and off elsewhere (a paper converted into a shared folder, whose terms are not ours to define)."""
+    if override is not None:
+        return override
+    if (own := doc.shared_glossary) is not None:
+        return own
+    return in_shared_docs(doc.path)
+
+
+def compose(woven: Woven, *, extra_body: str = "", shared_glossary: bool | None = None) -> tuple[str, float]:
     """The woven Markdown as a complete page, with how long that took.
 
-    Terms the project's shared glossary defines (``docs/glossary.md``, :func:`mini.reports.report_glossary`) are annotated as the document's own are, unless the document opts out (:attr:`Document.shared_glossary`). The project's shared report stylesheet (``docs/report.css``, :func:`mini.reports.report_styles`) goes in last, so a render, the live server and the export all show it — the site build re-inlines the current source on top. Each hypothesis heading is badged with its section's verdict (:func:`mini.reports.mark_verdicts`), which the build also does, for pages exported before the badge.
+    Terms the project's shared glossary defines (``docs/glossary.md``, :func:`mini.reports.report_glossary`) are annotated as the document's own are, where :func:`uses_shared_glossary` says so; *shared_glossary* is its override. The project's shared report stylesheet (``docs/report.css``, :func:`mini.reports.report_styles`) goes in last, so a render, the live server and the export all show it — the site build re-inlines the current source on top. Each hypothesis heading is badged with its section's verdict (:func:`mini.reports.mark_verdicts`), which the build also does, for pages exported before the badge.
     """
     t0 = time.perf_counter()
-    glossary = load_glossary(report_glossary(woven.doc.path)) if woven.doc.shared_glossary else {}
+    shared = uses_shared_glossary(woven.doc, shared_glossary)
+    glossary = load_glossary(report_glossary(woven.doc.path)) if shared else {}
     body = to_html(woven.markdown, glossary=glossary)
     html = mark_verdicts(page(body, title=woven.doc.title, extra_body=extra_body))
     html = set_report_styles(html, report_styles(woven.doc.path))
@@ -80,10 +91,11 @@ def render(
     extra_body: str = "",
     write: bool = True,
     partial: Callable[[Woven], None] | None = None,
+    shared_glossary: bool | None = None,
 ) -> Rendered:
     """Weave *doc* and (with *write*) put ``index.html`` and ``index.md`` under *out_dir*.
 
-    *live* is the interactive setting: asset URLs carry a content stamp so a browser shows a re-drawn figure, and a re-drawn figure may replace one of the same name. Pass the previous call's *runner* to re-run only the cells that changed, and *partial* to be handed the document as it stands before each cell that runs (see :meth:`Runner.weave`).
+    *live* is the interactive setting: asset URLs carry a content stamp so a browser shows a re-drawn figure, and a re-drawn figure may replace one of the same name. Pass the previous call's *runner* to re-run only the cells that changed, and *partial* to be handed the document as it stands before each cell that runs (see :meth:`Runner.weave`). *shared_glossary* overrides whether the shared glossary annotates the page (:func:`uses_shared_glossary`).
     """
     path = Path(doc).resolve()
     out = (out_dir or output_dir(path, live=live)).resolve()
@@ -95,7 +107,7 @@ def render(
         runner.publish = publish
     parsed = parse(path)
     woven = runner.weave(parsed, partial=partial)
-    html, seconds = compose(woven, extra_body=extra_body)
+    html, seconds = compose(woven, extra_body=extra_body, shared_glossary=shared_glossary)
     rendered = Rendered(parsed, woven, html, out, runner, seconds)
     if write:
         rendered.write()
