@@ -46,6 +46,9 @@ _MD_IMAGE_RE = re.compile(r"(!\[(?:[^\]\\]|\\.)*\]\()(<[^>\n]+>|[^)\s]+)")
 _URL_RE = re.compile(r"^(?:[a-z][a-z0-9+.-]*:|//|#)", re.IGNORECASE)
 
 HEADER_RE = re.compile(r"^#\s*([\w-]+):\s*(.+?)\s*$")
+# A Markdown page's front matter: ``key: value`` lines between two ``---`` lines at the very top.
+_FRONT_MATTER_RE = re.compile(r"\A---[ \t]*\n(.*?)^---[ \t]*(?:\n|\Z)", re.DOTALL | re.MULTILINE)
+_FRONT_MATTER_LINE_RE = re.compile(r"^([\w-]+):\s*(.*?)\s*$")
 H1_RE = re.compile(r"^# (.+)$", re.MULTILINE)
 
 
@@ -91,20 +94,37 @@ class Document:
         """Whether cell source appears in the output: ``# code: show`` opts in; a report hides its plumbing by default."""
         return self.meta.get("code") == "show"
 
+    @property
+    def shared_glossary(self) -> bool | None:
+        """What the document says about the project's shared glossary: ``shared-glossary: on`` or ``off``, or ``None`` when it leaves that to where it lives (:func:`mini.lit.render.uses_shared_glossary`).
+
+        A page whose terms are not ours to define (a third-party paper) turns it off, and then carries its own definitions only.
+        """
+        match self.meta.get("shared-glossary"):
+            case None:
+                return None
+            case "on":
+                return True
+            case "off":
+                return False
+            case other:
+                raise ValueError(f"{self.path}: shared-glossary: {other!r}; use on or off")
+
 
 def parse(path: Path | str, text: str | None = None) -> Document:
     """Split a script into prose and cells, with its metadata.
 
     Metadata is the run of ``# key: value`` comment lines before the first code. A top-level expression statement that is a string literal is prose, dedented, and the code between prose statements is a cell (comments alone are not one); a ``# %%`` line splits a cell in two where prose would not fit. A string anywhere else (a docstring in a function, a value) is code, so a *variable* docstring hung under a constant reads as prose here — write it as a comment.
 
-    A Markdown page (``.md``) is one piece of static prose with no metadata, so it goes through the same weave and page as a script: a design doc prints the way a report does.
+    A Markdown page (``.md``) is one piece of static prose, so it goes through the same weave and page as a script: a design doc prints the way a report does. Its metadata is its front matter, if it opens with one (:func:`_md_front_matter`), which the prose leaves out.
 
     An f-string at the top level is prose too, evaluated field by field when woven (see :meth:`Runner._prose`): its text here carries each field as a ``{expr}`` placeholder, which is also how a field renders past a :func:`stop`.
     """
     path = Path(path)
     text = path.read_text() if text is None else text
     if path.suffix == ".md":
-        return Document(path, {}, (Prose(text, 1),))
+        meta, body, line = _md_front_matter(text)
+        return Document(path, meta, (Prose(body, line),))
     lines = text.splitlines(keepends=True)
     segments: list[Prose | Cell] = []
     cursor = 1  # the first cell starts past the header, so ``# code: show`` is not shown as code
@@ -117,6 +137,24 @@ def parse(path: Path | str, text: str | None = None) -> Document:
             cursor = (node.end_lineno or node.lineno) + 1
     segments.extend(_cell_lines(lines, cursor, len(lines)))
     return Document(path, _py_header(text), tuple(segments))
+
+
+def _md_front_matter(text: str) -> tuple[dict[str, str], str, int]:
+    """A Markdown page's metadata, its text past the front matter, and the line that text starts on.
+
+    Front matter is a block of ``key: value`` lines fenced by ``---`` lines at the very top. A page whose opening ``---`` fences anything else (a rule, then prose) has none.
+    """
+    m = _FRONT_MATTER_RE.match(text)
+    if m is None:
+        return {}, text, 1
+    meta: dict[str, str] = {}
+    for line in m.group(1).splitlines():
+        if not line.strip():
+            continue
+        if (kv := _FRONT_MATTER_LINE_RE.match(line)) is None:
+            return {}, text, 1
+        meta[kv.group(1)] = kv.group(2)
+    return meta, text[m.end() :], text.count("\n", 0, m.end()) + 1
 
 
 def _prose_node(node: ast.expr, line: int) -> Prose | None:

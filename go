@@ -65,7 +65,7 @@ show_help() {
 		                       record that those words missed an answer found at PATH
 		          --log-report [--since DATE]:
 		                       summarize the usage log and recorded misses
-		  render  <report> -o FILE [-o FILE ...] [--since REF|FILE]:
+		  render  <report> -o FILE [-o FILE ...] [--since REF|FILE] [--[no-]shared-glossary]:
 		                       weave a report (mini.lit: a .py with string prose between
 		                       cells, or a Markdown page under docs/) to each FILE, in
 		                       the format its extension names:
@@ -77,13 +77,16 @@ show_help() {
 		                       since REF (the round last reviewed; the baseline is
 		                       exported from a checkout of REF, reading the store);
 		                       --since FILE marks a Markdown draft against an earlier
-		                       copy instead, for a draft with no commit to name
+		                       copy instead, for a draft with no commit to name.
+		                       --no-shared-glossary leaves out the margin notes from
+		                       docs/glossary.md (a converted paper), whatever the page
+		                       says; by default they are on under docs/, off elsewhere
 		  revise  <report> [--section NAME] [--critique] [-o DIR] [--effort E] [--max-tokens N]:
 		                       ask GLM 5.4 (Modal, env dev, else main) to revise a report's
 		                       prose for readability, or with --critique to list where it
 		                       reads hard; the whole report, or one ## section. Writes to
 		                       .mini/revise/<report>/; exits 3 when GLM is unavailable
-		  serve   <report> [--port N]:
+		  serve   <report> [--port N] [--[no-]shared-glossary]:
 		                       serve one report or Markdown page with live reload while
 		                       you edit it
 		  preview [...reports] [--no-serve] [--force] [--port N]:

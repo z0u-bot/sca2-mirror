@@ -5,7 +5,7 @@ Without a PDF this is the weave alone (:mod:`mini.lit`), with the figures under 
 
 Only the named report is exported and printed, and nothing is memoized: a print takes a few seconds, and its stamp changes with every commit anyway.
 
-A Markdown page under ``docs/`` (a design doc, a proposal) renders the same way, through the same page shell and stylesheets. It has no export bundle, so its PDF is printed from the weave (:func:`mini.lit.render`), and its ``--since`` baseline is its old text woven by today's code (:func:`review_base.render_md_at`). A Markdown draft outside ``docs/`` (a write-up in a shared folder) prints the same way, with the images it links from disk copied in beside it (:func:`local_images`).
+A Markdown page under ``docs/`` (a design doc, a proposal) renders the same way, through the same page shell and stylesheets. It has no export bundle, so its PDF is printed from the weave (:func:`mini.lit.render`), and its ``--since`` baseline is its old text woven by today's code (:func:`review_base.render_md_at`). A Markdown draft outside ``docs/`` (a write-up in a shared folder) prints the same way, with the images it links from disk copied in beside it (:func:`local_images`). The shared glossary annotates a page under ``docs/`` and no other, unless the page says otherwise (``shared-glossary: on|off``) or ``--[no-]shared-glossary`` overrides both, for the print and its baseline alike.
 """
 
 import argparse
@@ -145,19 +145,25 @@ def write_from_bundle(bundle: Path, page: str, outs: list[Path]) -> None:
         print(out)
 
 
-def export_for_review(report: Path, since: str | None, earlier: Path | None) -> Path:
-    """Export *report* for a print, and its baseline at commit *since* or from file *earlier*, if either is given. Returns the report's bundle."""
+def export_for_review(
+    report: Path, since: str | None, earlier: Path | None, *, shared_glossary: bool | None = None
+) -> Path:
+    """Export *report* for a print, and its baseline at commit *since* or from file *earlier*, if either is given. Returns the report's bundle.
+
+    *shared_glossary* overrides whether the shared glossary annotates a Markdown page (:func:`mini.lit.render.uses_shared_glossary`), in the print and its baseline alike, so the bars never mark notes that only the setting changed.
+    """
     if report.suffix == ".md":
-        bundle = render(report).out_dir  # index.html and index.md, as an export bundle has them
+        # index.html and index.md, as an export bundle has them
+        bundle = render(report, shared_glossary=shared_glossary).out_dir
         if since:
-            render_md_at(since, report)
+            render_md_at(since, report, shared_glossary=shared_glossary)
     else:
         # Exits on a cell that raised. No thumbnails: only the site index reads them.
         bundle = export_one(report, thumbs=False)
         if since:
             export_at(since, [report])
     if earlier is not None:
-        base = export_file(earlier, report)
+        base = export_file(earlier, report, shared_glossary=shared_glossary)
         if DOCS not in report.parents:
             index = base / "index.html"
             index.write_text(local_images(index.read_text("utf-8"), page_dir=earlier.parent, bundle=base), "utf-8")
@@ -186,6 +192,14 @@ def main() -> None:
         help="bar the PDF's margin beside every line changed since REF (the commit the reader last reviewed), "
         "or, for a Markdown page, since FILE, an earlier copy of it (a draft with no commit to name)",
     )
+    ap.add_argument(
+        "--shared-glossary",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="annotate the page from the shared glossary (docs/glossary.md), or not, whatever the page says; "
+        "by default a page's 'shared-glossary: on|off' decides, else it is on under docs/ and off elsewhere. "
+        "A report script's PDF takes its setting from its header only",
+    )
     args = ap.parse_args()
     report = Path(args.report).resolve()
     outs = [Path(o).resolve() for o in args.out]
@@ -193,9 +207,13 @@ def main() -> None:
         ap.error(f"-o {bad[0]}: unknown format {bad[0].suffix or '(no extension)'!r}; use one of {', '.join(FORMATS)}")
     if args.since and not any(o.suffix == ".pdf" for o in outs):
         ap.error("--since marks a PDF; add an -o FILE.pdf")
+    if args.shared_glossary is not None and report.suffix == ".py" and any(o.suffix == ".pdf" for o in outs):
+        # Its PDF is printed from the export bundle the site preview also reads, and its
+        # --since baseline is exported by the older commit's own code, which has no switch.
+        ap.error("--[no-]shared-glossary: a report script's PDF follows its '# shared-glossary: on|off' header")
 
     if not any(o.suffix == ".pdf" for o in outs):
-        rendered = render(report, out_dir=outs[0].parent, write=False)
+        rendered = render(report, out_dir=outs[0].parent, write=False, shared_glossary=args.shared_glossary)
         if errors := rendered.woven.errors:
             for o in errors:
                 print(f"error in cell at line {o.cell.line}:\n{o.error}", file=sys.stderr)
@@ -212,7 +230,7 @@ def main() -> None:
             f"--since {args.since}: only a Markdown page is marked against an earlier copy; "
             "a report is edited in place, so name the commit last reviewed (HEAD for uncommitted edits)"
         )
-    bundle = export_for_review(report, since, earlier)
+    bundle = export_for_review(report, since, earlier, shared_glossary=args.shared_glossary)
     page = review_page(report, bundle, Review.at(since, report=report, earlier=earlier), LinkResolver.discover())
     write_from_bundle(bundle, page, outs)
 
