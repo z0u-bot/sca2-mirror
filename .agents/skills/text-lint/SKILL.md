@@ -93,6 +93,8 @@ These are verbal/writing tics. Some are bombastic and can be removed; others nee
 
 <aside>Some of the agent skills use words like "hedge", but they describe *language*, which is not what our experiments are about.</aside>
 
+`scripts/tics.py` checks added prose for the tics that a regex can find reliably: an edit hook names them as they are written, and the pre-push hook and CI fail on them. Quoted text, `<anti-example>` blocks, and lines marked `tic-ok` are skipped. When this list changes, update the patterns there too.
+
 No body metaphors; swap these for something else:
 
 <anti-example list>
