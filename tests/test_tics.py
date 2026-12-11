@@ -26,6 +26,7 @@ def names(path: str, text: str) -> list[str]:
         "This is not just a scale change.",
         "## What the model sees",
         "The LR peak was the culprit.",
+        "That is the part the human most wants a hand in.",
     ],
 )
 def test_flags_tics(text: str) -> None:

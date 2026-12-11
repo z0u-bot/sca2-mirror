@@ -47,6 +47,11 @@ TICS = [
         'say it in one clause: "What transfers is the shape" → "The shape transfers"',
         0,
     ),
+    tic(
+        "equative",
+        r"\b(?:is|are|was|were) the (?:thing|part|place|one|bit)s? (?:that|which|where|we|you|it|the)\b",
+        'give the action a verb: "that is the part the human wants" → "the human wants that part"',
+    ),
     tic("evocative heading", r"^#+\s+What\b", 'name what the section contains: "Training data", "Findings"', 0),
     tic(
         "emphasis word", r"\b(?:honest(?:ly)?|genuine(?:ly)?|crucial(?:ly)?|directly)\b", "drop it, or say what it adds"
