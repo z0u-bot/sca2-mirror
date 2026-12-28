@@ -56,6 +56,27 @@ class TestMarkUsed:
 
 
 class TestPlan:
+    def test_a_symlinked_cache_dir_is_skipped(self, tmp_path):
+        elsewhere = _write(tmp_path / "elsewhere" / "keep.txt", b"keep", days=40)
+        root = tmp_path / "root"
+        root.mkdir()
+        (root / "lit-cache").symlink_to(elsewhere.parent, target_is_directory=True)
+        plan = plan_cache_gc(root, idle=30 * DAY)
+        assert plan.skipped == ["lit-cache"]
+        assert plan.idle == []
+        apply_cache_gc(root, plan)
+        assert elsewhere.exists()
+
+    def test_apply_leaves_files_outside_the_root(self, tmp_path):
+        outside = _write(tmp_path / "outside.txt", b"keep", days=40)
+        root = tmp_path / "root"
+        inside = _write(root / "lit-cache" / "a.pkl", b"old", days=40)
+        plan = plan_cache_gc(root, idle=30 * DAY)
+        plan.idle.append((root / "lit-cache" / ".." / ".." / "outside.txt", 4))
+        apply_cache_gc(root, plan)
+        assert outside.exists()
+        assert not inside.exists()
+
     def test_only_idle_files_under_the_cache_dirs(self, tmp_path):
         old = _write(tmp_path / "lit-cache" / "a.pkl", b"old", days=40)
         _write(tmp_path / "lit-cache" / "b.pkl", days=5)

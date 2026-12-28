@@ -460,6 +460,7 @@ CACHE_DIRS = ("lit-cache", "store-cache")
 @dataclass
 class CacheGcPlan:
     idle: list[tuple[Path, int]] = field(default_factory=list)  # (file, size): what apply_cache_gc deletes
+    skipped: list[str] = field(default_factory=list)  # cache dirs left alone: a symlink, or resolving outside the root
     total_files: dict[str, int] = field(default_factory=dict)  # per cache dir
     total_size: dict[str, int] = field(default_factory=dict)
     idle_size: dict[str, int] = field(default_factory=dict)
@@ -467,6 +468,16 @@ class CacheGcPlan:
     @property
     def size(self) -> int:
         return sum(size for _, size in self.idle)
+
+
+def _inside(p: Path, root: Path, *, strict: bool = False) -> bool:
+    """Whether *p* resolves to a path under *root*'s resolved path.
+
+    A cache dir that is itself a symlink would lead the walk somewhere else, so with *strict* a symlink fails even when it points back inside.
+    """
+    if strict and p.is_symlink():
+        return False
+    return p.resolve().is_relative_to(root.resolve())
 
 
 def plan_cache_gc(root: Path, *, idle: float, now: float | None = None) -> CacheGcPlan:
@@ -478,6 +489,10 @@ def plan_cache_gc(root: Path, *, idle: float, now: float | None = None) -> Cache
     plan = CacheGcPlan()
     for name in CACHE_DIRS:
         files = size = idle_size = 0
+        if not _inside(root / name, root, strict=True):
+            plan.skipped.append(name)
+            plan.total_files[name] = plan.total_size[name] = plan.idle_size[name] = 0
+            continue
         for p in sorted((root / name).rglob("*")):
             try:
                 st = p.lstat()
@@ -500,7 +515,8 @@ def apply_cache_gc(root: Path, plan: CacheGcPlan) -> None:
     Other directories stay: the warm cache's ``cas/<ab>/`` fan-out is bounded, and removing one could race a writer that has just made it.
     """
     for p, _ in plan.idle:
-        p.unlink(missing_ok=True)
+        if _inside(p, root):
+            p.unlink(missing_ok=True)
     assets = root / "lit-cache" / "assets"
     if not assets.is_dir():
         return

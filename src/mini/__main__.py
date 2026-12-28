@@ -1526,8 +1526,11 @@ def _gc_caches(args: argparse.Namespace) -> None:
 
     root = cache_root()
     plan = plan_cache_gc(root, idle=duration(args.idle))
-    print(f"caches under {root} — gc plan (unused for {args.idle}):")
+    print(f"caches under {root.resolve()} — gc plan (unused for {args.idle}):")
     for name in CACHE_DIRS:
+        if name in plan.skipped:
+            print(f"  {name}/: skipped (a symlink, or outside the cache root)")
+            continue
         total, idle = plan.total_size[name], plan.idle_size[name]
         print(f"  {name}/: {plan.total_files[name]} file(s), {_human_size(total)}; idle {_human_size(idle)}")
     if not plan.idle:
