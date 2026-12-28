@@ -242,7 +242,7 @@ def input_dir(report: str | Path) -> Path | None:
 # problem the mtime heuristic exists to avoid, and these three are where the baked
 # strings live. ``lit/serve.py``, ``lit/caching.py`` and ``lit/npz.py`` are deliberately
 # out: they shape how a page is built or served, not what ends up in it.
-_BAKED_MODULES = ("reports.py", "lit/page.py", "lit/render.py")
+_BAKED_MODULES = ("reports.py", "lightbox.js", "lit/page.py", "lit/render.py")
 
 # Packages whose stylesheets are baked. Globbed rather than listed because the list
 # drifts: the CSS consolidation added four files beside ``lit.css``, and a hand-kept
@@ -519,7 +519,7 @@ def stray_links(html: str, *, link: str = "_assets") -> list[str]:
 # One <img> tag, whole. Safe against the tag's own text: attribute values are
 # HTML-escaped at authoring time (themed_figure_html html.escape()s them), so a
 # literal ">" never appears inside one.
-_IMG_TAG = re.compile(r"<img\b[^>]*>", re.IGNORECASE)
+_IMG_TAG = re.compile(r"<(?:img|source)\b[^>]*>", re.IGNORECASE)
 
 # src / alt attribute values within one tag's text, in plain HTML or JSON-escaped inside
 # a JSON blob (hence the optional backslash before each quote). src stops at a
@@ -528,6 +528,9 @@ _IMG_TAG = re.compile(r"<img\b[^>]*>", re.IGNORECASE)
 # layer), so a backslash is consumed only when it escapes a non-quote character — which
 # leaves the closing \" delimiter to end the match.
 _IMG_SRC_ATTR = re.compile(r'(?<![\w-])src\s*=\s*\\?["\']([^"\'\\]+)', re.IGNORECASE)
+# A <source>'s one candidate (the themed figure's dark variant). A srcset can list
+# several, but none of ours does, so its first URL is the file.
+_SRCSET_ATTR = re.compile(r'(?<![\w-])srcset\s*=\s*\\?["\']\s*([^"\'\\\s,]+)', re.IGNORECASE)
 _IMG_ALT_ATTR = re.compile(r'(?<![\w-])alt\s*=\s*\\?["\']((?:\\[^"\']|[^"\'\\])*)', re.IGNORECASE)
 _IMG_WIDTH_ATTR = re.compile(r'(?<![\w-])width\s*=\s*\\?["\']?(\d+)', re.IGNORECASE)
 _IMG_HEIGHT_ATTR = re.compile(r'(?<![\w-])height\s*=\s*\\?["\']?(\d+)', re.IGNORECASE)
@@ -589,7 +592,7 @@ def _thumbnail_prefix(html: str) -> str | None:
 def report_figures(html: str, *, link: str = "_assets") -> list[ReportFigure]:
     """The asset-served figures in a report's exported HTML, in document order.
 
-    A ``themed`` figure arrives as two sibling ``<img>`` tags — ``<stem>-light.png`` and ``<stem>-dark.png``, one hidden by CSS — which fold into a single :class:`ReportFigure` keyed by the stem; an unpaired image keeps its filename stem and no ``dark``. The first alt text seen for a stem wins (the variants share it). This is how the site build draws an index page's thumbnails from the HTML it already fetched, rather than listing the bucket: the HTML also knows the *narrative* order, which a directory listing doesn't.
+    A ``themed`` figure arrives as a ``<picture>`` — a ``<source>`` naming ``<stem>-dark.png`` and an ``<img>`` naming ``<stem>-light.png`` — or, exported before that, as two sibling ``<img>`` tags with one hidden by CSS. Either way the variants fold into a single :class:`ReportFigure` keyed by the stem; an unpaired image keeps its filename stem and no ``dark``. The first alt text seen for a stem wins (the variants share it). This is how the site build draws an index page's thumbnails from the HTML it already fetched, rather than listing the bucket: the HTML also knows the *narrative* order, which a directory listing doesn't.
 
     When the HTML has the :data:`THUMBNAIL_META` tag, each figure's ``light_thumb``/``dark_thumb`` names the small copy under that prefix — same leaf, so the build derives the URL without listing anything.
     """
@@ -606,7 +609,7 @@ def report_figures(html: str, *, link: str = "_assets") -> list[ReportFigure]:
         html = html.replace(esc, ch)
     order: dict[str, dict[str, str | None]] = {}
     for tag in _IMG_TAG.findall(html):
-        m = _IMG_SRC_ATTR.search(tag)
+        m = (_SRCSET_ATTR if tag[1:7].lower() == "source" else _IMG_SRC_ATTR).search(tag)
         if m is None or not m.group(1).startswith(prefix):
             continue
         src = m.group(1)
@@ -621,8 +624,8 @@ def report_figures(html: str, *, link: str = "_assets") -> list[ReportFigure]:
         entry[role] = entry[role] or src
         if entry["alt"] is None and (alt := _IMG_ALT_ATTR.search(tag)) is not None:
             entry["alt"] = _decode_attr(alt.group(1))
-        # First tag seen wins, like alt: the export writes the light variant first, and
-        # the pair's sizes differ by at most a pixel of tight-bbox rounding.
+        # First tag seen wins, like alt: the sizes of a pair differ by at most a pixel of
+        # tight-bbox rounding, so whichever variant the export wrote first will do.
         if entry["width"] is None and (w := _IMG_WIDTH_ATTR.search(tag)) and (h := _IMG_HEIGHT_ATTR.search(tag)):
             entry["width"], entry["height"] = w.group(1), h.group(1)
     return [
@@ -700,6 +703,39 @@ def write_thumbnails(
     meta = f'<meta name="{THUMBNAIL_META}" content="{prefix}{THUMBNAIL_DIR}/" />'
     html = _THUMBNAIL_META_TAG.sub("", html)  # re-stamp rather than stack, if the HTML already carried one
     return re.sub(r"(<head[^>]*>)", lambda m: f"{m.group(1)}\n    {meta}", html, count=1), written
+
+
+#: The ``media`` of a themed figure's dark ``<source>``. On a screen only, so a page printed
+#: from a browser in dark mode still puts the light figure on paper.
+DARK_SOURCE_MEDIA = "screen and (prefers-color-scheme: dark)"
+
+# A themed pair as exports wrote it before ``<picture>``: the light ``<img>`` then the
+# dark one, each opening with its class. Plain markup only; a pair buried in a script
+# blob stays as it is, and the stylesheet still picks one of the two.
+_LEGACY_THEMED_PAIR = re.compile(
+    r'<img class="mini-themed-img-light"(?P<light>[^>]*?)\s*/?>\s*<img class="mini-themed-img-dark"(?P<dark>[^>]*?)\s*/?>'
+)
+
+
+def picture_themed_pairs(html: str) -> str:
+    """Fold each light/dark ``<img>`` pair an older export wrote into the ``<picture>`` :func:`mini.vis.figures.themed_figure_html` writes now.
+
+    The pair showed one image by hiding the other with CSS, which anything that reads the page without its stylesheet (Chrome's reading mode, a feed reader) misses, so it shows both. Runs at build time, like :func:`mark_figures`, so it reaches reports published before the change with no re-export. Idempotent: a folded figure has no pair left to match.
+    """
+
+    def repl(m: re.Match) -> str:
+        dark = m["dark"]
+        src = _IMG_SRC_ATTR.search(dark)
+        if src is None:
+            return m[0]
+        w, h = _IMG_WIDTH_ATTR.search(dark), _IMG_HEIGHT_ATTR.search(dark)
+        size = f' width="{w.group(1)}" height="{h.group(1)}"' if w and h else ""
+        return (
+            f'<picture><source media="{DARK_SOURCE_MEDIA}" srcset="{src.group(1)}"{size} />'
+            f'<img class="mini-themed-img"{m["light"]} /></picture>'
+        )
+
+    return _LEGACY_THEMED_PAIR.sub(repl, html)
 
 
 #: Stamped on every asset-served figure the build marks (:func:`mark_figures`, and the
@@ -831,114 +867,9 @@ def _lightbox_css() -> str:
     return Path(__file__).with_name("lightbox.css").read_text()
 
 
-# A ``<dialog>`` opened with ``showModal`` renders in the browser's *top layer*, above
-# every stacking context on the page — so the overlay needs no z-index of its own, and
-# a closed one is ``display:none``, which keeps it out of the page's flexbox.
-# It also brings Escape-to-close, the focus trap, and inertness of the page behind it for
-# free. Listeners are delegated from ``document``, so figures added after this script
-# runs are covered without re-binding.
-_LIGHTBOX_JS = r"""
-(function(){
-  if(!window.HTMLDialogElement) return;  // no dialog: the figures simply stay static
-  var ZOOM='[__ZOOM__]', dlg, seq=0;
-  function chrome(){
-    if(dlg) return dlg;
-    dlg=document.createElement('dialog');
-    dlg.className='mini-lightbox';
-    dlg.innerHTML='<button type="button" class="mini-lightbox-close" aria-label="Close">×</button>'+
-      '<figure style="margin:0"><img alt=""><figcaption></figcaption></figure>';
-    dlg.addEventListener('click',function(ev){
-      // The dialog box is exactly the panel, so a click reported against the dialog
-      // itself landed on the backdrop around it.
-      if(ev.target===dlg||ev.target.closest('.mini-lightbox-close')) dlg.close();
-    });
-    document.body.appendChild(dlg);
-    return dlg;
-  }
-  function fullSrc(img){
-    var light=img.getAttribute('data-mini-full'), dark=img.getAttribute('data-mini-full-dark');
-    if(light||dark){
-      // An index thumbnail names its full-size counterparts. The index is a plain page
-      // with no theme of its own, so the device preference is the whole of the answer.
-      return (dark&&matchMedia('(prefers-color-scheme: dark)').matches&&dark)||light||dark;
-    }
-    // A themed report figure is a light/dark pair of siblings with one hidden by CSS.
-    // Whichever is on screen is the variant the page settled on, however it decided.
-    var pair=(img.parentElement||img).querySelectorAll('img.mini-themed-img-light,img.mini-themed-img-dark');
-    for(var i=0;i<pair.length;i++) if(pair[i].offsetParent) return pair[i].src;
-    return img.src;
-  }
-  function want(img){
-    // The size the report asked for, stamped by the export on the figure's tag and on the
-    // index thumbnail made from it: the figure's *physical* size (see mini.vis.figures), which
-    // for a plot saved at 2x is half its pixels. That is the size it is meant to be drawn
-    // at and the size it looks sharp at on a dense screen, so it is the panel's ceiling
-    // as well as its shape — and it is in the markup before the panel has any bytes.
-    return {w:+img.getAttribute('width')||0, h:+img.getAttribute('height')||0};
-  }
-  function ratio(img){
-    var d=want(img), w=d.w, h=d.h;
-    if(!(w>0&&h>0)){ w=img.naturalWidth; h=img.naturalHeight; }  // unstamped: what it measures
-    return (w>0&&h>0) ? w/h : 0;
-  }
-  function size(ar, px){
-    // As large as the viewport allows, up to the figure's own size. An unstamped figure
-    // has only its pixels to go on, and not until it has them — pass 0 and the fit stands.
-    if(!ar) return '';
-    return 'min(96vw,calc(84vh * '+ar.toFixed(4)+(px?'),'+px+'px':')')+')';
-  }
-  function open(img){
-    var d=chrome(), big=d.querySelector('img'), cap=d.querySelector('figcaption'),
-        fig=img.closest('figure'), own=fig&&fig.querySelector('figcaption'),
-        full=fullSrc(img), shown=img.currentSrc||img.src, ar=ratio(img), w=want(img).w;
-    // Fix the box before any bytes arrive: an image that hasn't loaded has no intrinsic
-    // size, so without this the panel opens flat and jumps open when the figure lands.
-    // A stamped figure opens at its final size; an unstamped one at the right shape,
-    // narrowing to fit its pixels once those arrive.
-    big.style.aspectRatio = ar ? ar.toFixed(4) : '';
-    big.style.width = size(ar, w || (shown===full ? img.naturalWidth : 0));
-    big.alt=img.alt||'';
-    cap.textContent=((own&&own.textContent)||img.alt||'').trim();
-    cap.hidden=!cap.textContent;
-    // Start from the image the page is already showing — on the index a thumbnail the
-    // browser has cached, on a report the full-size figure itself — so the panel paints
-    // this frame rather than holding the figure opened before it. Blown up from a
-    // thumbnail it is soft, so it reads as a placeholder until the real one arrives.
-    var turn = ++seq;
-    big.src=shown;
-    big.classList.toggle('mini-lightbox-loading', shown!==full);
-    d.showModal();
-    if(shown===full) return;
-    var pre=new Image();
-    // Swapping to a decoded image paints without an empty frame in between. A second
-    // click while this one loads takes the panel, so a stale arrival is dropped.
-    pre.onload=pre.onerror=function(){
-      if(turn!==seq) return;
-      if(pre.naturalWidth){ big.src=full; big.style.width=size(ar, w || pre.naturalWidth); }
-      big.classList.remove('mini-lightbox-loading');
-    };
-    pre.src=full;
-  }
-  function target(ev){
-    return ev.target.closest?ev.target.closest(ZOOM):null;
-  }
-  document.addEventListener('click',function(ev){
-    if(ev.button||ev.metaKey||ev.ctrlKey||ev.shiftKey||ev.altKey) return;
-    var img=target(ev);
-    if(img){ ev.preventDefault(); open(img); }
-  });
-  document.addEventListener('keydown',function(ev){
-    if(ev.key!=='Enter'&&ev.key!==' ') return;
-    var img=target(ev);
-    if(img){ ev.preventDefault(); open(img); }
-  });
-  // A deferred figure (mark_figures) that has not scrolled into view has no pixels yet,
-  // and would print as a blank box. Paper has no viewport, so load them all first.
-  window.addEventListener('beforeprint',function(){
-    document.querySelectorAll('img[loading=lazy]').forEach(function(img){ img.loading='eager'; });
-  });
-})();
-""".replace("__ZOOM__", ZOOM_ATTR)
+@cache
+def _lightbox_js() -> str:
+    return Path(__file__).with_name("lightbox.js").read_text().replace("__ZOOM__", ZOOM_ATTR)
 
 
 def lightbox_chrome() -> str:
@@ -946,13 +877,17 @@ def lightbox_chrome() -> str:
 
     One snippet, inlined into a page by :func:`set_lightbox` (a report's figures, and a Markdown page's figure strips) rather than a file the site links, because externalize mode puts a ``<base href>`` at the bucket that would repoint a relative stylesheet URL.
     """
-    return f"<style>{_lightbox_css().strip()}</style>\n<script>{_LIGHTBOX_JS.strip()}</script>"
+    return f"<style>{_lightbox_css().strip()}</style>\n<script>{_lightbox_js().strip()}</script>"
 
 
 def set_lightbox(html: str) -> str:
     """Give a published report's figures a click-to-enlarge overlay.
 
     A figure on the page is sized to the reading column, and the PNG behind it is often several times that wide; clicking one now opens it at full size over a dimmed page, captioned, and closes on Escape, on the backdrop, or on the button. It stays on the page throughout — no navigation — so the overlay can have a themed background, and a figure's transparent PNG looks right in dark mode as well as light.
+
+    With more than one figure on the page (or in an index strip), arrows at the window's edges, the arrow keys and a swipe step through them. A zoom button, a click on the figure, and Z go from Fit through 1× and 2× of the size the report sets, with one image pixel per screen pixel as a level of its own where that differs. Drag or scroll to move a zoomed figure about. Closing leaves the page where it was; Go to figure closes and scrolls the page to the figure on show.
+
+    The same script loads the figures sooner than the browser would by itself (``lightbox.js``): it widens the margin around the viewport, fetches the rest one at a time once the page is idle, and before a print loads every figure and pins each themed one to its light variant. Cmd/Ctrl-P waits for that; the browser's menu can't be held, so it prints what the idle walk has fetched by then.
 
     Pairs with :func:`mark_figures`, which says *which* images are figures. A no-op on a page with no ``</head>``.
     """
