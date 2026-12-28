@@ -101,8 +101,11 @@ fi
     echo "Project tooling: $(./go 2>&1)"
     # Reflection notes live outside the repo so they outlast compaction; this
     # line runs again after every compaction, so a thread finds its notes again.
-    if [[ -d /mnt/project-files ]]; then
-        echo "Reflection notes, if this thread keeps any: its own file in /mnt/project-files/reflections/notes/ (read no other; see AGENTS.md)"
+    # CLAUDE_CODE_REMOTE_SESSION_ID (cse_...) names the thread, the same id as its
+    # Claude-Session link; CLAUDE_CODE_SESSION_ID names one process.
+    thread_id="${CLAUDE_CODE_REMOTE_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-}}"
+    if [[ -d /mnt/project-files && -n "$thread_id" ]]; then
+        echo "If something happens that you might like to offer a reflection on, add a dated record to /mnt/project-files/reflections/notes/${thread_id}.md (that's your file; read no other)"
     fi
     if [[ -x .venv/bin/mini ]]; then
         echo "Experiments: $(COLUMNS=200 MINI_PROG=bin/mini .venv/bin/mini 2>&1)"
