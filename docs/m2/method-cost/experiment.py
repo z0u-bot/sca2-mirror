@@ -662,7 +662,7 @@ TRAIN_CONDITIONS: dict[str, dict[str, Any]] = {
     # The best stream-wide recipe (the mask-push experiment's flat faint mute) on batches split by label.
     "split-faint-flat-r2": mp.CONDITIONS["push-out-faint-flat-r2"] | {"split_rows": SPLIT_ROWS},
 }
-TRAIN_STAGE = "smoke"
+TRAIN_STAGE = "train"
 """`smoke` (one split run, eight epochs, on the dev store) or `train` (every condition at every seed)."""
 TRAIN_PREFIX = "reports/m2/method-cost/train"
 TRAIN_RESULTS_REF = TRAIN_PREFIX + "/results"
