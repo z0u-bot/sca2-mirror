@@ -547,7 +547,7 @@ End of training, median with the extremes over four runs. Removal: share of `dif
 
 Raw removal came out higher on split microbatches in every run. But the same edit along reference directions also took more of `difference` in three of the split runs, up to about twice as much, so net removal ended about the same. Four runs a side can't say whether that difference is real.
 
-In exact arithmetic, the split runs would have followed the mixed ones step for step, except where a context waited. In floats the sums come out in a different order, and small differences grow over a long run, so each seed ends in a different place on the two kinds of batch. The differences we saw fit the spread between seeds, so for this recipe the split training looks like a fair stand-in for the mixed one.
+Without rounding, the split runs would have followed the mixed ones step for step, except where a context waited. In floats the sums come out in a different order, and small differences grow over a long run, so each seed ends in a different place on the two kinds of batch. The differences we saw fit the spread between seeds, so for this recipe the split training looks like a fair stand-in for the mixed one.
 """
 
 # %%
