@@ -32,6 +32,12 @@ DESIGN = BODY["design"]
 WIDTHS: list[int] = DESIGN["widths"]
 OURS, WIDEST = WIDTHS[0], WIDTHS[-1]
 METHODS: list[dict] = DESIGN["methods"]
+# REVIEW: the stored label says "update mask", as in the update-mask experiment. Renamed here because it masks the
+# gradient at a state (the block output), as a backprop mask does, and that is why it costs a pass back through each
+# block. Verify: `RouteSpec.block_local` in src/sca/routing.py.
+RELABEL = {"Block-local update mask + mute": "Block-local backprop mask + mute"}
+for m in METHODS:
+    m["label"] = RELABEL.get(m["label"], m["label"])
 KINDS = ("mixed", "labelled", "unlabelled")
 
 
@@ -158,11 +164,11 @@ def cost_figure() -> str:
         {WIDEST} with every activation stored, an upper bar for mixed batches and a lower bar for batches split by label
         with 1 in {1 / q:.0f} batches labelled. On mixed batches the plain step, the loss terms, the unfocused backprop
         mask and the loss terms with a backprop pull mask take three passes; the focused backprop mask four; the
-        block-local update mask, SGTM and the loss terms with a reader mask five; the focused backprop mask with an
-        update mute six. Split by label, every method takes about three, except the block-local update mask at about
+        block-local backprop mask, SGTM and the loss terms with a reader mask five; the focused backprop mask with an
+        update mute six. Split by label, every method takes about three, except the block-local backprop mask at about
         four. Right: the time per step over the time of the plain step on an L40S at widths {OURS}, 256 and {WIDEST}
         (three marker shapes), filled for mixed batches and open for split ones. Mixed, the methods with extra passes
-        take from about 1.2 to about 2 times the plain step; split, all but the block-local update mask fall to
+        take from about 1.2 to about 2 times the plain step; split, all but the block-local backprop mask fall to
         about one.
     """
     return cost_draw(
@@ -211,7 +217,7 @@ EQ_ROWS = {
     "plain": "Plain step (rounding alone)",
     "sca": "Loss terms (SCA recipe)",
     "bp-focus-mute": "Backprop mask, focused, directional mute",
-    "blk-focus-mute": "Block-local update mask + mute",
+    "blk-focus-mute": "Block-local backprop mask + mute",
     "bp-wrong": "Backprop recipe, plain step on the labelled microbatch",
 }
 EQ_SPLIT = max(EQ[k]["rel"] for k in ("sca", "bp-focus-mute", "blk-focus-mute"))
@@ -244,14 +250,14 @@ rf"""
 
 /// tip |
 <!-- lede -->
-On today's batches, which mix labelled and unlabelled contexts, the loss terms cost what a plain training step costs, and most of the masks take one or two extra passes, up to about twice the plain step. Split the batches by label and every method we tried comes back to about the plain cost, except the block-local update mask.
+On today's batches, which mix labelled and unlabelled contexts, the loss terms cost what a plain training step costs, and most of the masks take one or two extra passes, up to about twice the plain step. Split the batches by label and every method we tried comes back to about the plain cost, except the block-local backprop mask.
 ///
 
 On our corpus the split loses nothing to padding.[^padding] Done within each optimizer step, by microbatch, it gives the same update as the mixed batch, so training stays as it is.
 
 [^padding]: Padding: empty slots left at the end of a window when the contexts don't fill it.
 
-If the D2.3 methods all localized about as well, the cost of a training step could decide between them: the anchor terms in the loss, backprop masks (on the gradient as it flows back through the stream), update masks (on the updates of particular weights, SGTM among them), and hybrids of the terms with a mask. Some run the model forward or backward more than once per step, so we count the work in each step and time it.
+If the D2.3 methods all localized about as well, the cost of a training step could decide between them: the anchor terms in the loss, backprop masks (on the gradient as it flows back through the stream), update masks (on the updates of particular weights, SGTM among them), and hybrids of the terms with a mask. A backprop mask sits on the states and an update mask on the weights, and that difference sets most of the cost below. So we count the block-local mask of the [update-mask](#ref-update-mask) experiment, which masks the gradient at each block output for that block alone, as a backprop mask, though that report calls it an update mask. Some run the model forward or backward more than once per step, so we count the work in each step and time it.
 
 Nothing here trains a model. Each method builds its training step as the runs build it ([masking-scout](#ref-masking-scout), [mask-push](#ref-mask-push), [update-mask](#ref-update-mask)), compiled on a batch of the recipe shape. We also build the step each method would take on an all-labelled batch and on an all-unlabelled one, to see what splitting by label would save.
 
@@ -298,7 +304,7 @@ The focused backprop mask takes a fourth pass. It places the mask by how far eac
 
 The update masks on mixed batches take five passes. SGTM, the reader mask beside the loss terms, and the update mute all keep the update from labelled contexts apart from the rest. So the step runs the backward pass twice through one forward pass, masks one part, and then adds them. The focused backprop mask with an update mute pays both costs, for six.
 
-The block-local update mask takes five for another reason. Each block runs twice: one copy sends the masked gradient to its weights, the other sends the plain gradient to the blocks before it. The focus adds its forward pass on top.
+The block-local backprop mask takes five for another reason. It masks the gradient at each block output, as a backprop mask does, but only for the weights of that block. Most of those weights see the output through attention and the MLP, so the masked gradient has to travel back through the whole block, beside the plain gradient that goes on to the blocks before it. So each block runs twice, and the focus adds its forward pass on top.
 
 The counts are about the same at every width we compiled, because every extra pass is a whole pass of the model and grows with it.
 """
@@ -346,7 +352,7 @@ The table gives the passes on each kind of batch (activations stored, width {WID
 Work and time per step on batches split by label. Labelled and unlabelled: forward passes per step on each kind of batch, at width {WIDEST}, every activation stored. Width columns: time of a split stream, 1 in {1 / SHARE["r2"]:.0f} batches labelled, over that of the plain step. The figure above draws the same numbers.
 ///
 
-The block-local update mask still runs each block twice on every batch, taking about four passes split against five mixed. Its mute acts on the unlabelled contexts too, and on a labelled batch the masked gradient for the weights still differs from the plain one for the earlier blocks.
+The block-local backprop mask still runs each block twice on every batch, taking about four passes split against five mixed. Its mask sits on the states, so it can't be applied to the weight gradients after one backward pass the way an update mask can. Its mute acts on the unlabelled contexts too, so neither kind of batch escapes the second pass.
 
 <!-- REVIEW: the split reader-mask step masks the whole update of a labelled batch, the loss terms included, where the mixed step keeps the terms off the mask. The terms on slices 2 to 4 reach the readers of the slice before, so the two steps differ slightly on labelled batches. Verify: `_one_pass_masked("readers", terms=True)` in experiment.py; a two-pass version would cost five passes on the labelled batches alone. -->
 The split step of the loss terms with a reader mask differs a little from the mixed one: it masks the gradient of the loss terms on the readers along with the task gradient, where the mixed step leaves the terms unmasked. Keeping them unmasked would cost two backward passes again, but only on labelled batches.
@@ -398,7 +404,7 @@ The focused mask acts only on the way back, so its focus could come from the sta
 
 Attention stays within a context, so each weight gradient is a sum over contexts. One backward pass could keep two sums at each weight, one over the labelled contexts and one over the rest, giving both parts of an update mask. The only extra work would be a second weight gradient on the weights the mask touches.
 
-The block-local update mask would keep about one extra pass whichever way it was built, because it sends two different gradients back through each block.
+The block-local backprop mask would keep about one extra pass, because it sends two different gradients back through each block. The output matrix of each block is the exception: its gradient comes straight from the gradient at the block output, so a mask there acts on weights, like an update mask. A block-local mask limited to those matrices would cost a plain step on split batches, though we have not tested whether it would localize as well.
 
 On real text, where a label might mark a passage within a longer document, splitting by label would mean cutting documents at the labels.
 """
