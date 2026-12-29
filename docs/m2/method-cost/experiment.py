@@ -395,7 +395,7 @@ def measure(width: int, names: tuple[str, ...] | None = None, repeats: int = REP
         uses.setdefault(m.unlabelled, set()).add("unlabelled")
     # One forward pass alone, the unit the step costs are counted in.
     fwd = eqx.filter_jit(lambda m, x: m.stream_and_logits(x)[1])
-    cost = fwd.lower(model, stacked["mixed"]["x"][0]).compile().compiled.cost_analysis()
+    cost = fwd.lower(model, stacked["mixed"]["x"][0]).compile().compiled.cost_analysis()  # ty: ignore[missing-attribute]
     cost = cost[0] if isinstance(cost, list) else cost
     out = {"forward": {"flops": float(cost.get("flops", np.nan)), "bytes": float(cost.get("bytes accessed", np.nan))}}
     for name, ks in uses.items():
@@ -407,7 +407,7 @@ def measure(width: int, names: tuple[str, ...] | None = None, repeats: int = REP
         for k in sorted(ks):
             # XLA's cost analysis counts the body of a loop once, so it reads a single step compiled alone.
             first = jax.tree.map(lambda a: a[0], stacked[k])
-            cost = one.lower(model, opt_state, first).compile().compiled.cost_analysis()
+            cost = one.lower(model, opt_state, first).compile().compiled.cost_analysis()  # ty: ignore[missing-attribute]
             cost = cost[0] if isinstance(cost, list) else cost
             row = {"flops": float(cost.get("flops", np.nan)), "bytes": float(cost.get("bytes accessed", np.nan))}
             if time_it:

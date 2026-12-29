@@ -142,7 +142,7 @@ def cost_draw(alt_text: str, caption: str) -> str:
         ax_t.set_xlim(0.5, 2.3)
         ax_t.set_xlabel("time per step, relative to the plain step", fontsize=7)
         ax_t.set_title("time on an L40S, as built", fontsize=7)
-        ax_t.legend(fontsize=6, frameon=False, loc="lower right")
+        ax_t.legend(fontsize=6, frameon=False, loc="upper right")
         for ax in (ax_p, ax_t):
             ax.tick_params(labelsize=6)
         return fig
@@ -178,21 +178,31 @@ def cost_figure() -> str:
     )
 
 
-def cost_table() -> str:
+def mixed_table() -> str:
+    """Passes per step with activations stored, and time per step over the plain step at each width, mixed."""
+    head = "| method | passes | " + " | ".join(f"width {w}" for w in WIDTHS) + " |\n"
+    head += "|---|--:|" + "--:|" * len(WIDTHS) + "\n"
+    rows = [
+        f"| {m['label']} | {one(PASSES[WIDEST][m['label']]['mixed'])} | "
+        + " | ".join(times(TIME[w][m["label"]]["mixed"]) for w in WIDTHS)
+        + " |"
+        for m in METHODS
+    ]
+    return head + "\n".join(rows)
+
+
+def split_table() -> str:
+    """Passes per step on each kind of split batch, and the time of a split stream over the plain step."""
     q = SHARE["r2"]
-    head = (
-        "| method | mixed: passes | mixed: time, width " + f"{OURS} | mixed: time, width {WIDEST} | "
-        "split: labelled batch | split: unlabelled batch | split: time, width " + f"{WIDEST} |\n"
-        "|---|--:|--:|--:|--:|--:|--:|\n"
-    )
-    rows = []
-    for m in METHODS:
-        lab = m["label"]
-        p, tw, tn = PASSES[WIDEST][lab], TIME[WIDEST][lab], TIME[OURS][lab]
-        rows.append(
-            f"| {lab} | {one(p['mixed'])} | {times(tn['mixed'])} | {times(tw['mixed'])} | {one(p['labelled'])} | "
-            f"{one(p['unlabelled'])} | {times(split_cost(tw, q))} |"
-        )
+    head = "| method | labelled | unlabelled | " + " | ".join(f"width {w}" for w in WIDTHS) + " |\n"
+    head += "|---|--:|--:|" + "--:|" * len(WIDTHS) + "\n"
+    rows = [
+        f"| {m['label']} | {one(PASSES[WIDEST][m['label']]['labelled'])} | "
+        f"{one(PASSES[WIDEST][m['label']]['unlabelled'])} | "
+        + " | ".join(times(split_cost(TIME[w][m["label"]], q)) for w in WIDTHS)
+        + " |"
+        for m in METHODS
+    ]
     return head + "\n".join(rows)
 
 
@@ -203,7 +213,6 @@ def by_label(label: str) -> dict:
 
 # The methods by name, for the prose.
 PLAIN, SCA, BP, BP_FLAT, BP_UPD, BLK, SGTM, SCA_READ, SCA_BP = (m["label"] for m in METHODS)
-SLOWEST_OURS = max(TIME[OURS], key=lambda lab: TIME[OURS][lab]["mixed"])
 
 # %%
 
@@ -222,7 +231,7 @@ Nothing here trains a model. Each method builds its training step as the runs bu
 ## Observations
 
 - [Passes per step on mixed batches (E1)](#passes-per-step-on-mixed-batches-e1): counted in forward passes, the loss terms and the unfocused backprop mask cost the same three passes as a plain step. The focused backprop mask adds a forward pass, and each method that keeps the update of labelled contexts apart from that of the rest runs the backward pass twice, for five or six passes.
-- [Time per step (E2)](#time-per-step-e2): the time follows the count of passes at every width we tried, from about 1.2 to about 2 times the plain step. At our own small width it costs a little more than the count suggests for a few methods, where small operations take a larger share of the step.
+- [Time per step (E2)](#time-per-step-e2): the time follows the count of passes, from about 1.2 to about 2 times the plain step, once the recompute of the built steps is counted. SGTM alone skips the recompute, which makes it look cheaper than it is at the widest model; at our own small width every method costs a little more, relative to the plain step, than at the widest.
 - [Split batches (E3)](#split-batches-e3): on an all-labelled or an all-unlabelled batch, every update mask acts after a single backward pass, so every method but the block-local one takes three passes on either kind, and the focused backprop mask takes its extra pass only on the rare labelled batch. Packing whole contexts loses nothing on our corpus, labelled or not.
 
 ## Scope and method
@@ -240,9 +249,6 @@ Time per step
 Split batches
 :   Every batch all labelled or all unlabelled. A split step is the step a method would take on such a batch: for an update mask, one backward pass and then the mask on the update. Where a method makes no distinction on one kind of batch, its split step is the plain step, with the anti term or the mute where the method keeps them. The cost of a split stream is the mean over a stream with the same share of labelled contexts as the mixed one.
 
-The methods, as the runs build them:
-
-{cost_table()}
 """
 
 # %%
@@ -270,11 +276,15 @@ rf"""
 
 Does the time of a step follow its count of passes? The right panel shows the time of each step relative to the plain step (filled markers), on one L40S, with the steps built as the runs build them.
 
-At width {WIDEST} the time follows the work: the focused backprop mask takes {times(TIME[WIDEST][BP]["mixed"])} the plain step, the update masks {times(min(TIME[WIDEST][x]["mixed"] for x in (SGTM, SCA_READ, BLK)))} to {times(max(TIME[WIDEST][x]["mixed"] for x in (SGTM, SCA_READ, BLK)))}, and the focused mask with an update mute {times(TIME[WIDEST][BP_UPD]["mixed"])}. These ratios are a little lower than five or six over three, since the built steps also recompute each block on the way back, which every step pays alike. SGTM gains most from that, since its forward pass does not recompute its blocks.
+At width {WIDEST} it does, once the recompute is counted. The built steps recompute each block on the way back, which adds about one forward pass to the plain step and to each extra backward pass alike, so a method with two backward passes takes about seven passes against four, and the focused backprop mask five against four. The times match: {times(TIME[WIDEST][BP]["mixed"])} the plain step for the focused backprop mask, {times(TIME[WIDEST][SCA_READ]["mixed"])} for the loss terms with a reader mask, and {times(TIME[WIDEST][BP_UPD]["mixed"])} for the focused mask with an update mute. SGTM looks cheaper ({times(TIME[WIDEST][SGTM]["mixed"])}) only because its forward pass, written apart from the others, stores its activations in place of recomputing them. Counted the same way as the rest (the left panel), it costs what the other update masks cost.
 
-At our own width the plain step takes {PLAIN_MS[OURS]:.1f} ms, and much of that is the time to launch many small operations, which every step pays alike. So the extra passes cost a smaller share there for most methods, but SGTM, whose forward pass switches heads and units on and off at each position, costs more than its work suggests ({times(TIME[OURS][SGTM]["mixed"])} the plain step against {times(TIME[WIDEST][SGTM]["mixed"])} at width {WIDEST}). The slowest step at our width is {SLOWEST_OURS.lower()}, at {times(TIME[OURS][SLOWEST_OURS]["mixed"])}.
+At our own width the plain step takes {PLAIN_MS[OURS]:.1f} ms, much of it spent launching many small operations. The masks and terms add small operations of their own, so every method costs a little more there, relative to the plain step, than at width {WIDEST} (the loss terms {times(TIME[OURS][SCA]["mixed"])}). SGTM costs much more there ({times(TIME[OURS][SGTM]["mixed"])}), since its forward pass switches heads and units on and off at every position.
 
-The ranking is the same at every width: the loss terms and the unfocused backprop mask cost about what the plain step costs, the focused backprop mask about a fifth more, and the update masks, SGTM and the hybrids with a reader mask close to twice as much.
+The table gives the passes (with activations stored, width {WIDEST}) and the times at each width.
+
+{mixed_table()}
+
+Leaving SGTM aside, the ranking is the same at every width: the loss terms and the unfocused backprop mask cost about what the plain step costs, the focused backprop mask about a fifth more, and the methods with two backward passes or a doubled block close to twice as much.
 """
 
 # %%
@@ -284,14 +294,18 @@ rf"""
 
 If every batch held only labelled or only unlabelled contexts, how much of that extra cost would go away? The light bars and open markers in the figure show each method on a stream of split batches, 1 in {1 / SHARE["r2"]:.0f} of them labelled.
 
-On a batch that is all one kind, an update mask no longer has two parts to keep apart: it can mask the whole update after one backward pass, or leave it alone. So SGTM, the reader mask, and the update mute all take three passes on either kind of batch. The focused backprop mask still reads the states first on a labelled batch, but an unlabelled batch needs no focus, so its extra pass comes once in {1 / SHARE["r2"]:.0f} steps. At the 1 in 50 rate of the fixed labels experiment it would come once in about {1 / SHARE["r50"]:.0f}.
+On a batch that is all one kind, an update mask no longer has two parts to keep apart: it can mask the whole update after one backward pass, or leave it alone. So SGTM, the reader mask, and the update mute all take three passes on either kind of batch. (In the table, split SGTM times come out below the plain step for the reason E2 gives: its steps store their activations.) The focused backprop mask still reads the states first on a labelled batch, but an unlabelled batch needs no focus, so its extra pass comes once in {1 / SHARE["r2"]:.0f} steps. At the 1 in 50 rate of the fixed labels experiment it would come once in about {round(1 / SHARE["r50"], -1):.0f}.
+
+The table gives the passes on each kind of batch (with activations stored, width {WIDEST}) and the time of a split stream at each width, relative to the plain step.
+
+{split_table()}
 
 The block-local update mask is the exception: it still runs each block twice on every batch, because its mute acts on the unlabelled contexts too, and on a labelled batch the masked gradient for the weights and the plain one for the earlier blocks still differ. It takes about four passes split, against five mixed.
 
 <!-- REVIEW: the split reader-mask step masks the whole update of a labelled batch, the loss terms included, where the mixed step keeps the terms off the mask. The terms on slices 2 to 4 reach the readers of the slice before, so the two steps differ slightly on labelled batches. Verify: `_one_pass_masked("readers", terms=True)` in experiment.py; a two-pass version would cost five passes on the labelled batches alone. -->
 The split step of the loss terms with a reader mask differs a little from the mixed one: it masks the gradient of the loss terms on the readers along with the task gradient, where the mixed step leaves the terms unmasked. Keeping them unmasked would cost two backward passes again, but only on labelled batches.
 
-Splitting by label means packing whole contexts into the windows, where the runs now take windows at random offsets that can cut a context short. In our corpus every context is {DESIGN["context_len"]} tokens long, so {DESIGN["block"] // DESIGN["context_len"]} fill a window, and packing the labelled and unlabelled contexts apart leaves at most one partly filled window of each kind (at most {SPLIT_PAD:.2%} of the slots, at every label rate). On text whose contexts vary in length, packing would leave some room at the end of each window, but about as much whether the batches are split or not.
+Splitting by label means packing whole contexts into the windows, where the runs now take windows at random offsets that can cut a context short. In our corpus every context is {DESIGN["context_len"]} tokens long, so {DESIGN["block"] // DESIGN["context_len"]} fill a window, and packing the labelled and unlabelled contexts apart leaves at most one partly filled window of each kind (less than {SPLIT_PAD:.3%} of the slots, at every label rate). On text whose contexts vary in length, packing would leave some room at the end of each window, but about as much whether the batches are split or not.
 """
 
 # %%

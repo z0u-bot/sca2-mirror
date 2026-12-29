@@ -826,4 +826,12 @@ D2.3 starts from the low runs of D2.2: under a fixed label draw, a few runs in e
 
     <!-- mini:figures ./m2/update-mask/report.py -->
 
+- [The compute cost of each way of localizing](./m2/method-cost/report.py)
+
+    A count and timing of the training step under each method tried in D2.3, on mixed batches and on batches split by label. The loss terms and the unfocused backprop mask cost what a plain step costs; the focused backprop mask adds a forward pass, and the update masks, SGTM and the reader-mask hybrid run the backward pass twice. Split by label, all but the block-local update mask fall back to the plain cost, with no padding on our corpus.
+
+    <span class="tags">`exploratory` `in-context` `compute`</span>
+
+    <!-- mini:figures ./m2/method-cost/report.py -->
+
 </details>
