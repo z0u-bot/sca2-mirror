@@ -214,7 +214,7 @@ Focus
 :   Where on a labelled context the pull mask acts, and how strongly. Each position at each slice is scored by how far its state leans along $\pm e_1$; a softmin over positions at each slice, and one over the pooled score of each slice, give each position a weight. The position with the largest weight has the whole mask, and the others a fraction of it that falls off with how far they lean less. E1 gives the formulas. The temperatures start soft and sharpen by epoch 100.
 
 Directional mute
-:   On contexts with no label, reducing only the part of the $e_1$ gradient that would move a state further from zero, by the _mute weight_ ($\mu$). It leaves the labelled contexts alone, and every direction off the axis.
+:   On contexts with no label, reducing only the part of the $e_1$ gradient that would move a state further from zero, by the _mute weight_ ($\mu$). It leaves the labelled contexts alone, and every direction off the axis. In the block-local form, the mute at a slice reaches only the block that writes it, so each block can take its own weight.
 
 The conditions share seeds, but a shared seed fixes only the start.
 
