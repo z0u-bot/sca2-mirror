@@ -244,12 +244,12 @@ rf"""
 
 /// tip |
 <!-- lede -->
-On today's batches, which mix labelled and unlabelled contexts, the loss terms cost what a plain training step costs. Most of the masks take one or two extra passes through the model, up to about twice the plain step.
+On today's batches, which mix labelled and unlabelled contexts, the loss terms cost what a plain training step costs, and most of the masks take one or two extra passes, up to about twice the plain step. Split the batches by label and every method we tried comes back to about the plain cost, except the block-local update mask.
+///
 
-Split the batches by label and every method we tried comes back to about the plain cost, except the block-local update mask. On our corpus the split loses nothing to padding.[^padding] Split within each optimizer step (by microbatch, not by whole step), the split gives the same update as the mixed batch, so training stays as it is.
+On our corpus the split loses nothing to padding.[^padding] Done within each optimizer step, by microbatch, it gives the same update as the mixed batch, so training stays as it is.
 
 [^padding]: Padding: empty slots left at the end of a window when the contexts don't fill it.
-///
 
 If the D2.3 methods all localized about as well, the cost of a training step could decide between them: the anchor terms in the loss, backprop masks (on the gradient as it flows back through the stream), update masks (on the updates of particular weights, SGTM among them), and hybrids of the terms with a mask. Some run the model forward or backward more than once per step, so we count the work in each step and time it.
 
@@ -371,13 +371,15 @@ The check takes one mixed batch of {DESIGN["batch"]} windows at our own width, {
 
 The anchor term is a mean over the labelled contexts, which all sit in the labelled microbatch, so that microbatch takes the pull at its usual weight divided by its share of the tokens.
 
+<!-- No figure: the table has four rounding-sized values and one control two to five orders of magnitude larger; a chart would show only that one bar. -->
+
 {equiv_table()}
 
 /// caption
 Size of the difference between the gradient of the mixed step and the gradient summed over split microbatches, over the size of the mixed gradient: over every weight, and for the single weight array where it is largest. The plain step gives the size of float rounding alone; the last row takes the plain step on the labelled microbatch in place of the backprop recipe, as a difference the check would catch.
 ///
 
-For all three recipes the difference is as small as for the plain step, so it comes from rounding alone (the sums are taken in a different order). Leaving the mask off the labelled microbatch, by contrast, moves the gradient by about {EQ["bp-wrong"]["rel"]:.0%} overall, and by much more on the weights it touches most.
+In the table, compare each recipe with the plain row. For all three the difference is as small as for the plain step, so it comes from rounding alone (the sums are taken in a different order). Leaving the mask off the labelled microbatch, by contrast, moves the gradient by about {EQ["bp-wrong"]["rel"]:.0%} overall, and by much more on the weights it touches most.
 
 <!-- REVIEW: the timings of E1 to E3 ran before the steps without a mute (`bp-focus`, `bp-flat`, `blk-focus`) stopped passing a symmetric 0.005 push; that changes one multiply on the way back and nothing in the cost, but it would have spoiled this check, so the check runs on the corrected steps. Verify: `_routed` in experiment.py. -->
 So a run could take the cheap split steps without changing its training, as long as it splits the microbatches within a step and not the steps themselves. At our own size this would likely cost something, since two small dispatches take longer than one; we did not time it. Where a step is already built from many microbatches, it should cost nothing more.
@@ -390,7 +392,7 @@ r"""
 
 If the methods localized equally well, the loss terms would be the cheapest way to train, at the cost of a plain step on any batch. The unfocused backprop mask and the loss terms with a backprop pull mask cost about the same. Everything else costs a pass or two more on the mixed batches we train on now.
 
-Most of that extra cost comes from how the steps are built. On split batches it mostly disappears (E3). It could also shrink on mixed batches, though we have not built or timed these versions.
+Most of that extra cost comes from how the steps are built. On split batches it mostly disappears (E3), and splitting the microbatches within each step leaves the update as it is (E4), so a run could take the cheap steps without changing its training. It could also shrink on mixed batches, though we have not built or timed these versions.
 
 The focused mask acts only on the way back, so its focus could come from the states of the training forward pass, which are known before the backward pass starts.
 
