@@ -264,7 +264,7 @@ If the D2.3 methods all localized about as well, the cost of a training step cou
 (d) hybrids of the terms with a mask.
 The difference between (b) and (c) sets most of the cost below.
 
-The [update-mask](#ref-update-mask) experiment has a block-local mask, which masks the gradient at each block output for the weights of that block alone. That report calls it an update mask; we count it as a backprop mask, since it acts on the gradient at the states.
+The [update-mask](#ref-update-mask) experiment has a block-local mask, which masks the gradient at each block output for the weights of that block alone. We count it as a backprop mask, since it acts on the gradient at the states.
 
 Some methods run the model forward or backward more than once per step, so we count the work in each step as well as timing it.
 
@@ -436,7 +436,7 @@ r"""
 :   A faint directional mute of the e₁ gradient on unlabelled contexts, flat over slices and training, keeps other ops off e₁ beside the focused backprop mask; an update mute on the writers does about as well on the scores.
 
 <a id="ref-update-mask"></a>[update-mask](/docs/m2/update-mask/report.py)
-:   Moving the focused mask from the backprop onto each block's own update places the op as well, and with a per-block mute it keeps spill about as low as the backprop mute.
+:   A block-local form of the focused backprop mask, on the weights of each block alone, places the op as well, and with a per-block mute it keeps spill about as low as the flat mute of the mask-push experiment.
 
 <a id="ref-fixed-labels"></a>[fixed labels](/docs/m2/fixed-labels/report.py)
 :   The anchor holds with one label draw fixed per run at label rates down to 1 in 50.
