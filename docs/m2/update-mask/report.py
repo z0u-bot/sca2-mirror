@@ -9,14 +9,14 @@ r"""
 
 /// tip |
 <!-- lede -->
-We moved the best focused mask of the masking scout off the backprop and onto the updates, so that each block learns from the mask at the slice it writes and nothing compounds with depth. The op still went onto $e_1$ at the answers, and the edit removed about as much of it as on the backprop. With a directional mute weighted block by block to match the flat faint mute on the backprop, spill fell to about none in three runs of four, as it did there.
+We moved the best focused mask of the masking scout off the backprop and onto the updates, so that each block learns from the mask at the slice it writes and nothing compounds with depth. The op still went onto $e_1$ at the answers, and the edit removed about as much of it as on the backprop, with more spill. A directional mute, weighted block by block to roughly match the flat faint mute on the backprop, took that spill away; with the focus over slices, as in the scout, it kept spill within the D2.2 criterion in every run.
 ///
 
 The [masking scout](/docs/m2/masking-scout/report.py) found a form of gradient routing[^routing] on $e_1$ that needs no oracle: a mask on the gradient through the states at slices 1 to 3, focused on the positions that lean most along the axis. It placed the op at the example answers, with a little spill on the other ops. The [mask-push experiment](/docs/m2/mask-push/report.py) then took most of that spill away with a faint directional mute on the contexts with no label.
 
 [^routing]: Gradient routing: masking the gradient during training so that a chosen part of the network learns a chosen thing (Cloud et al. 2024).
 
-Both act on the backprop, so a mask at a slice reaches every block before it, and the masks of several slices stack up on the early blocks. Here we move the same masks onto the updates: the mask at a slice reaches only the block that writes it. That frees the weight on each block to take any value, early blocks lighter than late ones included, which a mask on the backprop cannot give.
+Both act on the backprop, so a mask at a slice reaches every block before it. The part of the gradient that travels back along $e_1$ through the residual stream is masked again at each slice it passes, so the masks of several slices stack up on the early blocks; the part that passes back through attention and the MLP can move onto other directions, where the masks on $e_1$ do not reach it. Here we move the same masks onto the updates: the mask at a slice reaches only the block that writes it. That frees the weight on each block to take any value, early blocks lighter than late ones included. On the backprop, a weight at a late slice always reaches the early blocks through the residual stream, so they cannot be muted less than the late ones.
 """
 
 # %%
@@ -71,12 +71,14 @@ SELECTION: dict[str, dict] = (
     | (fetch_optional(ex.SELECTION_REF) or {"runs": {}})["runs"]
 )
 SHOWN = {
-    ex.BASE: "backprop mask",
+    ex.BASE: "backprop mask (reference)",
     FLAT_FAINT: "backprop mask + flat faint mute",
-    "upd-r2": "update mask, focus over slices",
+    "upd-r2": "update mask, over slices",
     "upd-each-r2": "update mask, slice by slice",
-    "upd-each-mute-r2": "update mask + matched mute",
-    "upd-each-mute-rev-r2": "update mask + reversed mute",
+    "upd-mute-r2": "over slices + matched mute",
+    "upd-each-mute-r2": "slice by slice + matched mute",
+    "upd-mute-rev-r2": "over slices + reversed mute",
+    "upd-each-mute-rev-r2": "slice by slice + reversed mute",
 }
 
 
@@ -90,6 +92,8 @@ UPD_OVER = of_condition("upd-r2")
 UPD_EACH = of_condition("upd-each-r2")
 UPD_MUTE = of_condition("upd-each-mute-r2")
 UPD_REV = of_condition("upd-each-mute-rev-r2")
+UPD_MUTE_OVER = of_condition("upd-mute-r2")
+UPD_REV_OVER = of_condition("upd-mute-rev-r2")
 
 # The controls of the anneal confirmation (no anchor, no mask, seeds 712 to 719), for the range of plain training.
 _AXES = fetch_optional(ac.AXES_REF) or {"runs": []}
@@ -181,31 +185,31 @@ def reach_epoch(lab: str, level: float = 0.6) -> float:
 r"""
 ## Observations
 
-- [The mask on the update (E1)](#the-mask-on-the-update-e1): with the mask on each block's own update, the op went onto $e_1$ at the answers in all six runs, and the edit removed about as much of it as with the mask on the backprop. Spill ended a little above the backprop runs with the focus over slices, and spread more widely with the focus slice by slice. The states lay further along $e_1$ than on the backprop, for the other ops as well.
-- [A mute on each block (E2)](#a-mute-on-each-block-e2): a directional mute on the update, weighted block by block as the flat faint mute on the backprop adds up, kept spill within the D2.2 criterion in three runs of four, with removal a shade under that of the update mask alone. It cleared the other ops off the axis away from the answers, much as the mute on the backprop did.
-- [The weights reversed (E3)](#the-weights-reversed-e3): with the same weights in the other order, lightest on the first block, spill came back to about the level of the update mask alone at two seeds. The other ops stayed on the axis at the early slices and left it at the late ones.
+- [The mask on the update (E1)](#the-mask-on-the-update-e1): with the mask on each block's own update and no mute, the op went onto $e_1$ at the answers in all eight runs, and the edit removed about as much of it as with the mask on the backprop, also with no mute. Spill ended above the backprop runs with the focus over slices, and spread more widely with the focus slice by slice. The states lay further along $e_1$ than on the backprop, for the other ops as well.
+- [A mute on each block (E2)](#a-mute-on-each-block-e2): a directional mute on the update, weighted block by block as the flat faint mute on the backprop adds up, kept spill within the D2.2 criterion in all four runs with the focus over slices and in three with the focus slice by slice, with removal about as on the backprop. With the focus over slices the other ops lay near zero along $e_1$ at slices 1 to 3, and the op mostly at slices 2 and 3.
+- [The weights reversed (E3)](#the-weights-reversed-e3): with the same weights in the other order, lightest on the first block, spill came back over the criterion in three runs of four, two seeds for each focus form. The other ops stayed on the axis at the early slices and left it at the late ones.
 
 ## Scope and method
 
 This is an exploratory study, with no preregistration and no gate. Each condition ran at seeds 900 to 903, one run per seed, or at 900 and 901 where a section says so. Half the `difference` contexts are labelled, with the draw of which ones fixed for the whole run, and no context of another op has a label.
 
-Every run starts from the best condition of the [masking scout](/docs/m2/masking-scout/report.py) with no oracle: a mask on slices 1 to 3, focused on the size of the alignment over positions and slices and sharp by epoch 100, with its strength ramped in over 40 epochs and held to the end, the embedding table held off $e_1$, and no anchor terms. The scout runs of that condition are the comparison for E1, and the runs of the flat faint mute in the [mask-push experiment](/docs/m2/mask-push/report.py) are the comparison for E2. All of them are reused, at the same seeds.
+Every run starts from the best condition of the [masking scout](/docs/m2/masking-scout/report.py) with no oracle for the positions or roles: a mask on slices 1 to 3, focused on the size of the alignment over positions and slices and sharp by epoch 100, with its strength ramped in over 40 epochs and held to the end, the embedding table held off $e_1$, and no anchor terms. The scout runs of that condition, with no mute, are the comparison for E1, and the runs of the flat faint mute in the [mask-push experiment](/docs/m2/mask-push/report.py) are the comparison for E2. All of them are reused, at the same seeds.
 
 Backprop mask
 :   A mask on the gradient as it flows back through the state at a slice. It reaches every block before that slice, through the residual stream, so the masks of later slices stack up on the early blocks.
 
 Update mask
-:   The same mask on the gradient that reaches the parameters of the block that writes the slice, and on no other block. The gradient passed back to earlier blocks is plain. We build it by running each block twice in the forward pass, one copy with its input held fixed and one with its parameters held fixed, and putting the mask on the first; the second adds zero, so the forward pass is unchanged.
+:   The same mask on the gradient that reaches the parameters of the block that writes the slice, and on no other block. The gradient passed back to earlier blocks is plain. We build it by running each block twice in the forward pass, one copy with its input held fixed and one with its parameters held fixed, and putting the mask on the first. The block output is the first copy plus the second copy minus itself held fixed: that difference is zero in value, so the forward pass is unchanged, but its gradient is the gradient of the second copy, which reaches the input.
 
 Focus
-:   How the strength of the pull mask is shared over a labelled context. Each position at each slice is scored by how far its state leans along $\pm e_1$; a softmin over positions, and one over the pooled score of each slice, give each position a weight, and the position with the largest weight has the whole mask. The temperature starts soft and sharpens by epoch 100.
+:   Where on a labelled context the pull mask acts, and how strongly. Each position at each slice is scored by how far its state leans along $\pm e_1$; a softmin over positions at each slice, and one over the pooled score of each slice, give each position a weight. The position with the largest weight has the whole mask, and the others a fraction of it that falls off with how far they lean less. E1 gives the formulas. The temperatures start soft and sharpen by epoch 100.
 
 Directional mute
 :   On contexts with no label, reducing only the part of the $e_1$ gradient that would move a state further from zero, by the _mute weight_ ($\mu$). It leaves the labelled contexts alone, and every direction off the axis.
 
 The conditions share seeds, but a shared seed fixes only the start.
 
-Left out, for now: update masks on the writers alone, the backprop mask with weights that rise with depth, lower label rates, and an optimizer that does not rescale the update of each weight.
+Left out, for now: update masks on the writers or the readers alone, the backprop mask with weights that rise with depth, a mute on the update with one weight for every block or focused like the pull mask, a mute on the labelled contexts too (perhaps at lower label rates), a lighter update mask, lower label rates, and an optimizer that does not rescale the update of each weight.
 
 ## The measurements
 
@@ -224,7 +228,7 @@ Spill
 :   The largest drop on another op under the edit at any of four doses, net as for removal. Lower is better; the D2.2 criterion is 0.02.
 
 Alignment ($\alpha$)
-:   The cosine between a state and $e_1$. For the other ops it is the mean over held-out contexts of all six other ops at each position. The figures take its size.
+:   The cosine between a state and $e_1$. For the other ops it is the mean over held-out contexts of all six other ops at each position.
 
 Where the mask is
 :   The strength of the pull mask at each position of a held-out `difference` context, by slice, as the masking scout measured it.
@@ -233,7 +237,7 @@ Where the mask is
 # %%
 
 if not (
-    len(BACKPROP) == 4 and len(UPD_OVER) == 2 and len(UPD_EACH) == 4 and all(lab in G for lab in UPD_OVER + UPD_EACH)
+    len(BACKPROP) == 4 and len(UPD_OVER) == 4 and len(UPD_EACH) == 4 and all(lab in G for lab in UPD_OVER + UPD_EACH)
 ):
     stop("Results to come.")
 
@@ -572,15 +576,35 @@ rf"""
 
 Does the focused mask still place the op on $e_1$ when it acts on each block's own update? The main measure is removal, with spill beside it.
 
-On the backprop, the mask at the leading slice also cut the off-axis gradient of the labelled contexts to every block before it, so all of those blocks learned the op only through $e_1$. On the update, each block is masked only at the slice it writes, so a block earlier than the leading slice learns from the labelled contexts as if there were no mask. It could then compute part of the op off the axis, where the edit cannot reach it, and removal would fall.
+On the backprop, the mask at the leading slice also reduced the gradient that the labelled contexts send to every block before it, except along $e_1$, so on those contexts all of those blocks learned the op mostly through $e_1$. On the update, each block is masked only at the slice it writes, so a block before the leading slice learns from the labelled contexts with a weaker mask, or none. It could then compute part of the op in an extra feature beside $e_1$, which the edit cannot reach, and removal would fall. The unlabelled contexts could teach such a feature in any form of the mask; we only expect the routing to make $e_1$ the easier place for the op.
 
-How the focus picks the leading position matters more here, so we ran it two ways. _Over slices_, as in the scout, the weights are compared over every pulled slice, and only the slice that leans most has a position with the whole mask. _Slice by slice_, they are compared within each slice, so every pulled slice has its own leading position, and every block that writes one is masked somewhere. The focus over slices ran at seeds 900 and 901 only.
+The focus decides how strongly each block is masked. Take one labelled context and one pulled slice $\ell$, where the state at position $t$ has alignment $\alpha_{{\ell,t}}$ with $e_1$. As in the masking scout, each position gets a softmin weight at temperature $\tau_p$, and each slice a pooled score:
+
+$$
+w_{{\ell,t}} = \frac{{\exp(|\alpha_{{\ell,t}}| / \tau_p)}}{{\sum_{{t'}} \exp(|\alpha_{{\ell,t'}}| / \tau_p)}},
+\qquad
+m_\ell = -\tau_p \log \frac{{1}}{{T}} \sum_t \exp\!\left(-\frac{{1 - |\alpha_{{\ell,t}}|}}{{\tau_p}}\right)
+$$
+
+A softmin over the pooled scores, at temperature $\tau_\ell$, weights the slices, $p_\ell \propto \exp(-m_\ell / \tau_\ell)$. The strength of the mask at a position is its weight over the largest, and the two forms differ only in which weights the largest is taken over. _Over slices_, as in the scout, it is taken over every position of every pulled slice, with the slice weights in:
+
+$$
+g_{{\ell,t}} = \frac{{w_{{\ell,t}}\, p_\ell}}{{\max_{{\ell', t'}} w_{{\ell',t'}}\, p_{{\ell'}}}}
+$$
+
+so only the leading position of the leading slice has the whole mask, and the leading positions of the other slices have a share set by their slice weights. _Slice by slice_, it is taken within each slice, so the slice weights cancel:
+
+$$
+g_{{\ell,t}} = \frac{{w_{{\ell,t}}}}{{\max_{{t'}} w_{{\ell,t'}}}} = \exp\!\left(-\frac{{\max_{{t'}} |\alpha_{{\ell,t'}}| - |\alpha_{{\ell,t}}|}}{{\tau_p}}\right)
+$$
+
+and every pulled slice has a position with the whole mask. Either way, at that position the gradient off $e_1$ keeps $1 - r\, g_{{\ell,t}}$ of itself, where $r$ is the ramped strength, and the gradient along $e_1$ passes whole. On the backprop, the mask at the leading slice reaches every block before it, so the slice weights mostly decide where along depth the op is placed. On the update, a block gets only the mask of its own slice, so over slices the blocks that write the other slices are masked more weakly. That is why we ran both. The focus over slices ran at seeds 900 to 903, two of them added after the first round of this report.
 
 {curves_draw(curves_data(E1), "e1", _e1_alt)}
 
-The op went onto the axis in both forms. In all six runs the edit removed about as much of `difference` as on the backprop, nearly all of it before netting (table below), and the pull mask ended at the answers at every pulled slice. So the earlier blocks did not build a copy of the op off the axis that the edit would leave behind, at least not one large enough to show in removal. The model learned `difference` about as fast as on the backprop; in one run of each form it got there a little later.
+The op went onto the axis in both forms. In all eight runs the edit removed about as much of `difference` as on the backprop, nearly all of it before netting (table below), and the pull mask ended at the answers at every pulled slice. So the earlier blocks did not build an extra copy of the op that the edit would leave behind, at least not one that shows in removal; a copy used for something else would be hard to see here. The model learned `difference` about as fast as on the backprop; in one run of each form it got there a little later.
 
-Spill differed more. With the focus over slices it ended a little above the backprop runs in both runs. With the focus slice by slice it spread from about none to about twice the highest backprop run, and the high run is the one whose edited curve parts from the trained one in the last part of training (seed 903). In another run (seed 901) the HSV ops stalled, and the model learned them only near epoch 230; the backprop runs show nothing like it. Four runs cannot say whether the update mask spreads spill more widely, or these runs fell that way.
+Spill differed more. With the focus over slices it ended above every backprop run in all four runs, at up to about twice their level. With the focus slice by slice it spread from about none to about twice the highest backprop run, and the high run is the one whose edited curve parts from the trained one in the last part of training (seed 903). In another run (seed 901) the HSV ops stalled, and the model learned them only near epoch 230; the discussion comes back to this. Four runs a form cannot say whether the focus slice by slice spreads spill more widely, or these runs just fell that way.
 
 {end_table(E1, _table_caption)}
 
@@ -590,27 +614,33 @@ To see where the op lies, the next figure takes the size of the alignment with $
 
 On the update the states lie further along $e_1$ at the answers than on the backprop, `difference` and the other ops both. With the focus over slices, at slice 1, where the pull mask is weak, the other ops lie as far as `difference`, so at that slice the axis does not mark out the op. Slice by slice, every pulled slice has its own leading position, and there `difference` stands above the other ops at every slice, most clearly at slice 2.
 
-So the update mask placed the op about as well as the backprop mask, with more of everything on the axis. These runs do not say why the update mask leaves more on the axis.
+So the update mask placed the op about as well as the backprop mask, with more of everything on the axis. These runs do not say why the update mask leaves more on the axis; a lighter update mask might leave less.
 """
 
 # %%
 
-if not (len(UPD_MUTE) == 4 and len(BACKPROP_MUTE) == 4 and all(lab in G for lab in UPD_MUTE)):
+if not (
+    len(UPD_MUTE) == 4
+    and len(UPD_MUTE_OVER) == 4
+    and len(BACKPROP_MUTE) == 4
+    and all(lab in G for lab in UPD_MUTE + UPD_MUTE_OVER)
+):
     stop("Results to come.")
 
-E2 = BACKPROP_MUTE + UPD_EACH + UPD_MUTE
+E2 = BACKPROP_MUTE + UPD_MUTE_OVER + UPD_MUTE
 _e2_alt = """
-    With the mute, on the backprop and on the update, the edited curve of the other ops stays on the trained one to
-    the end, where without the mute one run parts from it late. Difference is learned about as fast in all three
-    conditions, and the edit takes it to near zero from early on. In one run of each update condition the other ops
-    are learned late, catching up near epoch 230. The mute weights sit flat under the curves, the first block above
-    the last on the update. A grid of line charts over 400 epochs, one column per condition.
+    With the mute, on the backprop and on the update in both forms of the focus, the edited curve of the other ops
+    stays on the trained one to the end. Difference is learned about as fast in all three conditions, and the edit
+    takes it to near zero from early on; in one run with the focus over slices the edit leaves a little of it for a
+    few epochs near epoch 100. In one run slice by slice the other ops are learned late, catching up near epoch
+    230. The mute weights are flat under the curves, the first block above the last on the update. A grid of line
+    charts over 400 epochs, one column per condition.
 """
 _e2_sites_alt = """
-    With the mute, on the backprop and on the update, almost nothing lies on e1 away from the answers at any slice,
-    and at the answers difference lies well above the other ops. Without the mute, the update mask leaves more on
-    the axis everywhere, the other ops included. Line charts by position, one row per slice and one column per
-    condition.
+    With the mute, almost nothing lies on e1 away from the answers at slices 1 to 3, and at the answers difference
+    lies well above the other ops. With the focus over slices the other ops lie near zero at slices 1 to 3, and
+    difference lies little along e1 at slice 1 and mostly at slices 2 and 3. Slice by slice, both lie a little
+    further at slice 1. Line charts by position, one row per slice and one column per condition.
 """
 
 rf"""
@@ -618,54 +648,55 @@ rf"""
 
 Does the directional mute of the mask-push experiment work on the update mask too? The main measure is spill, with removal beside it.
 
-On the backprop, the flat faint mute reduced the gradient at every slice by the same weight, 0.005. Gradient that travels back along the residual stream is reduced once at each slice it passes, so the first block was muted about four times as much as the last. On the update, each block takes its own weight. We gave each the weight that the flat faint mute adds up to at it: about 0.02 on the first block, falling by 0.005 a block to 0.005 on the last, and held flat for the whole run. The mute acts on the update mask slice by slice.
+On the backprop, the flat faint mute reduced the gradient at every slice by the same weight, 0.005. Gradient that travels back along the residual stream is reduced once at each slice it passes, so the first block was muted up to about four times as much as the last. Only the part of the gradient that stays on $e_1$ along the residual stream adds up like that, so the effective factor was probably less. On the update, each block takes its own weight. We gave each the weight that the flat faint mute adds up to at it: about 0.02 on the first block, falling by 0.005 a block to 0.005 on the last, and held flat for the whole run. We ran it with both forms of the focus.
 
 {curves_draw(curves_data(E2), "e2", _e2_alt)}
 
-The mute worked on the update as well. Spill ended within the D2.2 criterion in three runs of four, and just over it in the fourth (table below), against a wide spread without the mute; on the backprop the flat faint mute kept all four within it. Removal ended a shade below the update mask alone, and level with or a little above the mute on the backprop. The edited curve of the other ops stayed on the trained one to the end in all four runs. In one run (seed 900) the HSV ops were again learned late, as at seed 901 without the mute, so this stall comes with the update mask at some seeds, with or without the mute.
+The mute worked on the update as well. With the focus over slices, spill ended within the D2.2 criterion in all four runs, and slice by slice in three, just over it in the fourth (table below); without the mute both forms had spill well above the criterion (E1). Removal ended about as with the mute on the backprop, a little above it with the focus over slices. The edited curve of the other ops stayed on the trained one to the end in every run. In one run slice by slice (seed 900) the HSV ops were again learned late; the discussion comes back to this.
 
 {end_table(E2, _table_caption)}
 
 {sites_draw(sites_data(E2), _e2_sites_alt, "e2")}
 
-Where the states lie looks much like the mute on the backprop. At every slice almost nothing is left on $e_1$ away from the answers, and at the answers `difference` lies along the axis while the other ops lie well short of it. The mute took away most of the extra placement on the axis that the update mask showed in E1. One run (seed 900) puts more of `difference` on the axis at slice 1 and less at slice 3 than the others; it is also the run most fragile to an edit along any axis.
+Where the states lie looks much like the mute on the backprop. At slices 1 to 3 almost nothing is left on $e_1$ away from the answers, and at the answers `difference` lies along the axis while the other ops lie well short of it. With the focus over slices the picture is the cleanest of any condition here: the other ops lie near zero at slices 1 to 3, and `difference` lies little along $e_1$ at slice 1, so the op lies at slices 2 and 3, where the focus over slices put the whole mask. Slice by slice, both lie a little further along $e_1$ at slice 1, where that form gives the first block a whole mask of its own. At the last slice, where the pull mask does not act, the other ops lie along $e_1$ at the query answer in both forms.
 
-So with weights matched to what the backprop mute adds up to, the mute on the update did about what the mute on the backprop did. The weights match only for the part of the gradient that stays on $e_1$ along the residual stream, so the result fits the account that this part had most of the effect on the backprop, without showing it.
+So with weights roughly matched to what the backprop mute adds up to, the mute on the update did about what the mute on the backprop did, and with the focus over slices a little more. The weights match only for the part of the gradient that stays on $e_1$ along the residual stream, so the result fits the account that this part had most of the effect on the backprop, without showing it.
 """
 
 # %%
 
-if not (len(UPD_REV) == 2 and all(lab in G for lab in UPD_REV)):
+if not (len(UPD_REV) == 2 and len(UPD_REV_OVER) == 2 and all(lab in G for lab in UPD_REV + UPD_REV_OVER)):
     stop("Results to come.")
 
-E3 = [lab for lab in UPD_EACH + UPD_MUTE if RUNS[lab]["model_seed"] in (900, 901)] + UPD_REV
+E3 = [lab for lab in UPD_MUTE_OVER if RUNS[lab]["model_seed"] in (900, 901)] + UPD_REV_OVER
+E3 += [lab for lab in UPD_MUTE if RUNS[lab]["model_seed"] in (900, 901)] + UPD_REV
 _e3_alt = """
-    With the weights reversed, the edited curve of the other ops parts from the trained one over training in both
-    runs, by more at seed 901, where under the matched weights it stays on it. Difference is learned about as fast,
-    and the edit takes it to near zero. In the weight panel the last slice is above slice 1. A grid of line
-    charts over 400 epochs, one column per condition, two runs each.
+    With the weights reversed, the edited curve of the other ops parts from the trained one in the second half of
+    training in three runs of four, where under the matched weights it stays on it. Difference is learned about as fast, and
+    the edit takes it to near zero. In the weight panel the last slice is above slice 1 for the reversed weights. A
+    grid of line charts over 400 epochs, one column per condition, two runs each.
 """
 _e3_sites_alt = """
-    With the weights reversed, the other ops lie as far along e1 as difference at the answers of slice 1, and
-    clearly on the axis at slice 2, while at slices 3 and 4 little is left on the axis away from difference. Under
-    the matched weights the other ops lie low at every slice. Line charts by position, one row per slice and one
-    column per condition, two runs each.
+    With the weights reversed, in both forms of the focus, the other ops lie further along e1 at the answers of
+    slices 1 and 2 than under the matched weights, while at slice 3 little is left on the axis away from
+    difference. Under the matched weights the other ops lie low at every slice. Line charts by position, one row
+    per slice and one column per condition, two runs each.
 """
 
 rf"""
 ## The weights reversed (E3)
 
-On the update, each block takes its own mute weight. Does the order matter? We gave the blocks the weights of E2 in the other order: 0.005 on the first block, rising to about 0.02 on the last. A mute on the backprop cannot do this, since a weight at a late slice reaches every block before it. The main measure is spill. This ran at seeds 900 and 901, so the comparison is with the same two seeds of E1 and E2.
+On the update, each block takes its own mute weight. Does the order matter? We gave the blocks the weights of E2 in the other order: 0.005 on the first block, rising to about 0.02 on the last. A mute on the backprop cannot do this, since a weight at a late slice reaches every block before it. The main measure is spill. This ran with both forms of the focus at seeds 900 and 901, so the comparison is with the same two seeds of E2.
 
 {curves_draw(curves_data(E3), "e3", _e3_alt)}
 
-Spill came back. With the weights reversed it ended at about the level of the update mask with no mute at these seeds, where the matched weights had kept it within the criterion (table below). Removal and learning were about as under the matched weights.
+Spill came back. With the weights reversed it ended over the criterion in three runs of four, at seed 900 with the focus over slices and at both seeds slice by slice, where the matched weights had kept all four within it (table below). The fourth (seed 901, over slices) stayed within it. Removal and learning were about as under the matched weights.
 
 {end_table(E3, _table_caption)}
 
 {sites_draw(sites_data(E3), _e3_sites_alt, "e3")}
 
-Where the states lie shows why the order might matter here. With the weights reversed, the late slices are clear of the other ops, but at slice 1 they lie as far along $e_1$ as `difference` at the answers, and at slice 2 they still lie clearly on the axis. Under the matched weights they lie low at every slice. In this model and task the other ops lie furthest along $e_1$ at slice 1, as the [mask-push experiment](/docs/m2/mask-push/report.py) also found, so the mute does most where it is heaviest on the first block. Two runs are few, but the pattern by slice is the same in both.
+Where the states lie fits the spill. With the weights reversed, slice 3 is clear of the other ops, but at slices 1 and 2 they lie further along $e_1$ at the answers than under the matched weights, as far as `difference` at slice 1 slice by slice. In this model and task the other ops lie furthest along $e_1$ at slice 1, as the [mask-push experiment](/docs/m2/mask-push/report.py) also found, so the mute does most where it is heaviest on the first block. The run that stayed within the criterion (seed 901, over slices) is the exception: there the other ops lie low at slice 1 as well. Two runs per form are few, so this fits the order mattering without showing it.
 """
 
 # %%
@@ -673,15 +704,15 @@ Where the states lie shows why the order might matter here. With the weights rev
 r"""
 ## Discussion
 
-The focused mask works on the update. Acting on each block once, with the gradient passed back to earlier blocks left plain, it placed the op on $e_1$ at the answers and the edit removed about as much of it as on the backprop. We had expected the blocks before the leading slice to learn part of the op off the axis, since nothing holds them back on the labelled contexts; removal gives no sign of that. With the focus slice by slice every block that writes a pulled slice is masked at a leading position of its own, which suits the update form, though over slices it also worked at two seeds.
+The focused mask works on the update. Acting on each block once, with the gradient passed back to earlier blocks left plain, it placed the op on $e_1$ at the answers and the edit removed about as much of it as on the backprop. We had thought the blocks before the leading slice might learn part of the op in an extra feature, since the mask holds them back less on the labelled contexts; removal gives no sign of that. Both forms of the focus weigh the positions of each slice the same way and differ only in how the slices are weighed against each other. Over slices, the blocks that write the weaker slices get a weaker mask, and that form, with the mute, placed the op mostly at slices 2 and 3. Slice by slice gives every block a full mask somewhere, which drops the choice over depth; that may matter more in deeper models.
 
-The update mask left more on the axis than the backprop mask, for the other ops as well as for the op, and its spill spread more widely between runs. The directional mute took most of that away. Weighted block by block to match what the flat faint mute adds up to on the backprop, it gave about what that mute gave: spill near none, removal a shade lower, and the other ops cleared off the axis away from the answers. With the weights reversed, the late slices cleared and the early ones did not, and spill came back. So in this model the mute matters most on the first blocks, where the other ops lie furthest along the axis.
+At these weights, the update mask left more on the axis than the backprop mask, for the other ops as well as for the op, and it spilled more. The directional mute took that away. Weighted block by block to roughly match what the flat faint mute adds up to on the backprop, it gave about what that mute gave: spill near none and the other ops cleared off the axis away from the answers, with the focus over slices in every run. With the weights reversed, slice 3 cleared and the early ones mostly did not, and spill came back in three runs of four. So in this model the mute looks to matter most on the first blocks, where the evidence for the op is written.
 
-On the backprop, the shape of the mute over depth comes with the mechanism: a weight at any slice reaches every block before it, so the first blocks are always muted most. That shape suited this model. On the update the shape is a choice, so a model whose other content drifts onto the axis in later blocks could be given more weight there. These runs show that the order of the weights matters, and that the order the backprop gives was the better one here; they do not show that some other shape would do better.
+On the backprop, the shape of the mute over depth comes with the mechanism: a weight at any slice reaches every block before it, so the first blocks are always muted most. That shape suited this model. On the update the shape is a choice, so a model whose other content drifts onto the axis in later blocks could be given more weight there. These runs show that the order of the weights matters, and that the order the backprop gives was the better one of the two here; there may be other shapes, weights or ramps over depth that would do better.
 
-In one run of each update condition the model learned the HSV ops late, catching up near epoch 230, at a different seed each time. The backprop runs at these seeds show nothing like it. Two runs in ten is too few to say whether the update mask causes it.
+In several update runs the model learned the HSV ops late, stalling and then catching up after epoch 200, at a different seed each time. The four backprop runs used for comparison here learned them earlier. But the HSV ops are learned in a plateau and then a step in every run, and when the step comes varies widely without any mask: in the eight controls the last HSV op stepped up between about epoch 60 and 200, and among the 123 stored backprop-mask runs of the masking scout and the mask-push experiment about one in eleven stepped up after epoch 200. Against that rate, the update runs (three of twenty, counting a second run in E3) do not stand out.
 
-Each comparison here rests on four runs a condition, or two in E3 and for the focus over slices, at one label rate. The update mask costs one more forward pass of each block per step.
+Each comparison here rests on four runs a condition, or two in E3, at one label rate, and several conditions were chosen after earlier ones had been read. The update mask costs one more forward pass of each block per step.
 """
 
 # %%
