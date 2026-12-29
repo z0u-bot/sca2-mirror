@@ -269,7 +269,7 @@ def upto(step: str) -> tuple[tuple[str, int], ...]:
     return tuple(r for name in names[: names.index(step) + 1] for r in STEPS[name])
 
 
-STAGE = "smoke"
+STAGE = "step1"
 """Which entry `main` runs: `smoke`, or a step of `STEPS`."""
 
 
