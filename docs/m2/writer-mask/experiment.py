@@ -12,7 +12,7 @@ The runs reuse the scout's training and scoring at the scout's seeds, so the upd
 `upd-mute-r2` are the comparison.
 
     MINI_PROFILE=dev bin/mini run docs/m2/writer-mask/experiment.py --app modal   # STAGE = "smoke"
-    bin/mini run docs/m2/writer-mask/experiment.py --app modal --budget 2h        # STAGE = "step2"
+    bin/mini run docs/m2/writer-mask/experiment.py --app modal --budget 2h        # STAGE = "step3"
     bin/mini status writer-mask
 """
 
@@ -82,6 +82,8 @@ CONDITIONS |= {
     # A mask on the readers beside the writer mask: a labelled position updates the input weights of the blocks that
     # read slices 1 to 3 (attention query, key and value; MLP up-projection) only where they read e₁.
     "wu-mute-readers-r2": CHEAP | {"reader_update": True},
+    # Between the two: three quarters of the pull mask strength and of the mute weights.
+    "wu-mute-3q-r2": CHEAP | {"route_scale": 0.75, "push": tuple(0.75 * w for w in um.MATCHED_MUTE)},
     "wu-mute-half-readers-r2": CHEAP | {"route_scale": HALF, "push": LOW_MUTE, "reader_update": True},
 }
 
@@ -93,6 +95,9 @@ STEPS: dict[str, tuple[tuple[str, int], ...]] = {
         for c in ("wu-mute-r2", "wu-mute-half-r2", "wu-mute-readers-r2", "wu-mute-half-readers-r2")
         for s in SEEDS[:2]
     ),
+    # The reader mask broke the task at both weights, so it stops at two seeds; the half weights get the other two,
+    # and a step between full and half weights.
+    "step3": (*(("wu-mute-half-r2", s) for s in SEEDS[2:]), *(("wu-mute-3q-r2", s) for s in SEEDS[:2])),
 }
 """The runs each step adds, as (condition, seed). A stage runs its step and every step before it."""
 
@@ -229,7 +234,7 @@ def upto(step: str) -> tuple[tuple[str, int], ...]:
     return tuple(r for name in names[: names.index(step) + 1] for r in STEPS[name])
 
 
-STAGE = "step2"
+STAGE = "step3"
 """Which entry `main` runs: `smoke`, or a step of `STEPS`."""
 
 
