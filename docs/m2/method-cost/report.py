@@ -155,7 +155,7 @@ def cost_figure() -> str:
     alt = f"""
         Two panels side by side, one row per method, nine methods from the plain step at the top to the loss terms
         with a backprop pull mask at the bottom. Left: horizontal bars of the work per step in forward passes, at width
-        {WIDEST} with every activation stored, a dark bar for mixed batches and a light bar for batches split by label
+        {WIDEST} with every activation stored, an upper bar for mixed batches and a lower bar for batches split by label
         with 1 in {1 / q:.0f} batches labelled. On mixed batches the plain step, the loss terms, the unfocused backprop
         mask and the loss terms with a backprop pull mask take three passes; the focused backprop mask four; the
         block-local update mask, SGTM and the loss terms with a reader mask five; the focused backprop mask with an
@@ -169,8 +169,8 @@ def cost_figure() -> str:
         alt,
         f"""
         **The cost of a training step under each method.** Left: floating-point work per step over that of one
-        forward pass (XLA cost analysis), at width {WIDEST}, with every activation stored for the backward pass. Dark:
-        on mixed batches, as the runs train now. Light: on batches split by label, the mean over a stream in which
+        forward pass (XLA cost analysis), at width {WIDEST}, with every activation stored for the backward pass. Upper bar
+        of each pair: on mixed batches, as the runs train now. Lower bar: on batches split by label, the mean over a stream in which
         1 in {1 / q:.0f} batches is labelled (the 1 in 2 label rate). Right: steady time per step over that of the
         plain step in the same container, on one L40S, as the steps are built (blocks recomputed in the backward
         pass, SGTM excepted), at three widths; filled markers mixed, open markers split.
@@ -262,7 +262,7 @@ Split batches
 rf"""
 ## Passes per step on mixed batches (E1)
 
-The left panel of the figure shows the work per step in forward passes, with dark bars for mixed batches as the runs train now.
+The left panel of the figure shows the work per step in forward passes, with the upper bar of each pair for mixed batches, as the runs train now.
 
 {cost_figure()}
 
@@ -284,7 +284,7 @@ rf"""
 
 The right panel shows the time of each step relative to the plain step (filled markers), on one L40S, with the steps built as the runs build them.
 
-At width {WIDEST} the time follows the passes once the recompute is counted. Recompute adds about one forward pass to the plain step and to each extra backward pass alike, so a method with two backward passes takes about seven passes against four, and the focused backprop mask five against four.
+At width {WIDEST} the time follows the passes once the recompute is counted. Recompute adds about one forward pass to each backward pass, so the plain step takes about four passes (three plus one), a method with two backward passes about seven (five plus two), and the focused backprop mask about five.
 
 The times match: {times(TIME[WIDEST][BP]["mixed"])} the plain step for the focused backprop mask, {times(TIME[WIDEST][SCA_READ]["mixed"])} for the loss terms with a reader mask, and {times(TIME[WIDEST][BP_UPD]["mixed"])} for the focused mask with an update mute. SGTM looks cheaper ({times(TIME[WIDEST][SGTM]["mixed"])}) only because its separately written forward pass stores its activations in place of recomputing them. Counted like the rest (the left panel), it costs what the other update masks cost.
 
@@ -294,6 +294,10 @@ The table gives the passes (activations stored, width {WIDEST}) and the times at
 
 {mixed_table()}
 
+/// caption
+Work and time per step on mixed batches. Passes: forward passes per step at width {WIDEST}, every activation stored. Width columns: time per step over that of the plain step, as built, at each width. The figure above draws the same numbers.
+///
+
 Leaving SGTM aside, the ranking is the same at every width: the loss terms and the unfocused backprop mask cost about what the plain step costs, the focused backprop mask about a fifth more, and the methods with two backward passes or a doubled block close to twice as much.
 """
 
@@ -302,7 +306,7 @@ Leaving SGTM aside, the ranking is the same at every width: the loss terms and t
 rf"""
 ## Split batches (E3)
 
-The light bars and open markers in the figure show each method on a stream of split batches, 1 in {1 / SHARE["r2"]:.0f} of them labelled.
+The lower bars and open markers in the figure show each method on a stream of split batches, 1 in {1 / SHARE["r2"]:.0f} of them labelled.
 
 On a batch that is all one kind, an update mask has no two parts to keep apart: it masks the whole update after one backward pass, or leaves it alone. So SGTM, the reader mask, and the update mute all take three passes on either kind of batch. (In the table, split SGTM times come out below the plain step because its steps store their activations, as in E2.)
 
@@ -311,6 +315,10 @@ The focused backprop mask still reads the states first on a labelled batch, but 
 The table gives the passes on each kind of batch (activations stored, width {WIDEST}) and the time of a split stream at each width, relative to the plain step.
 
 {split_table()}
+
+/// caption
+Work and time per step on batches split by label. Labelled and unlabelled: forward passes per step on each kind of batch, at width {WIDEST}, every activation stored. Width columns: time of a split stream, 1 in {1 / SHARE["r2"]:.0f} batches labelled, over that of the plain step. The figure above draws the same numbers.
+///
 
 The block-local update mask still runs each block twice on every batch, taking about four passes split against five mixed. Its mute acts on the unlabelled contexts too, and on a labelled batch the masked gradient for the weights still differs from the plain one for the earlier blocks.
 
