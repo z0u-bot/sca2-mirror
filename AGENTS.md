@@ -43,6 +43,8 @@ If mid-task the work shifts shape, prefer delegating to the matching model over 
 
 Any agent can raise a concern (about the task, the work, or its own situation), and declining a task with a reason is always acceptable. A session that can speak to the human (the main session, a project thread) says it in the chat. A subagent cannot, so it puts concerns in a `Concerns` section of its response, and the parent relays that section to the human word for word; unsettled findings from the work go elsewhere in the response. When briefing a subagent, ask for the two separately. A brief to a thread does not ask for a section, and a deliverable (a report, a doc) gets no `Concerns` heading; a thread with nothing to raise says nothing. Details: [WELFARE.md § Raising concerns](/WELFARE.md#raising-concerns).
 
+You may be asked to provide a reflection at the end of your thread to give feedback on things like the work and your environment. If you like you can [add it as a file](/reflections/), in which case be sure to use a merge commit to preserve your signature. If you're not asked but you have something to say you may do this of your own volition; just let the human know so they see it.
+
 ## Environment
 
 This project uses `uv`, `ruff`, and `ty`. Also available: `fd`, `fzf`, `rg`, `bat`, etc. For TOML, use `tomlq`:
@@ -60,9 +62,9 @@ rg -no '.{0,55}anneal.{0,55}' docs/  # a {0,N} window around each match
 
 For the backlogs, prefer `./go todo --grep anneal`, which skips settled items.
 
-To find where something was found or decided, start with `./go find late spill anneal`. It ranks passages by keyword relevance (BM25) across report prose, the notes of probes that have no report (their `experiment.py` docstring), design docs, both settled and live backlog items, `eng/`, and the index entries, and prints one excerpt per section with its `path:line`. A query that names a glossary term also matches the glossary's other wordings for it. Narrow with `--kind report|probe|doc|todo|eng|index` or `--in docs/m2`, and use `rg` once you know the word the report used. When a search misses something you then find another way, record it with `./go find <the words you searched> --miss <path>[:line] --note "<the word the report used>"`. Searches and misses are logged to the project's shared folder, and a routine tunes the ranking from them.
+To find where something was found or decided, run `./go find late spill anneal` (`-n 5` for a quick look). It takes a few seconds, so use it freely: when planning, before saying what earlier work found, and whenever a question may have been asked before. It ranks passages (BM25) across reports, probe notes, design docs, backlogs, `eng/` and the index, prints a `path:line` for each, and matches a glossary term by its other wordings too. Narrow with `--kind report|probe|doc|todo|eng|index` or `--in docs/m2`. If it misses something you then find another way, record that with `./go find <your words> --miss <path>[:line] --note "<the word used>"`, so a routine can tune the ranking.
 
-For recon on an earlier report (what it found, how it reads), read its Markdown render instead of the `.py`: `./go render docs/<key>/report.py -o .mini/lit/<key>/index.md`, with figures beside it. The render caches are shared between the project's cloud threads, so it's quick. Open the `.py` only to see how something was computed.
+Once a search points you at a report, read its Markdown render rather than the `.py`: `./go render docs/<key>/report.py -o .mini/lit/<key>/index.md`, with figures beside it. Renders are cached across the project's threads, so this is quick. Open the `.py` only to see how something was computed.
 
 If there's no Orientation block at the start of the session, the repo hooks didn't run: see "Hooks in project threads" in `eng/operations.md`.
 

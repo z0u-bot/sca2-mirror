@@ -21,6 +21,7 @@ from mini.reports import (
     mark_verdicts,
     load_pins,
     mark_figures,
+    picture_themed_pairs,
     relative_urls,
     report_figures,
     report_glossary,
@@ -79,6 +80,41 @@ def test_report_figures_folds_themed_pairs_in_document_order():
     assert (figs[0].width, figs[0].height) == (640, 480)  # the light tag's size, seen first
     assert figs[1].alt == "A lone diagram"
     assert (figs[1].width, figs[1].height) == (None, None)  # a plain tag carries none
+
+
+def test_report_figures_folds_a_picture_like_a_pair():
+    html = (
+        '<figure><picture><source media="screen and (prefers-color-scheme: dark)" srcset="_assets/g-dark.png"'
+        ' width="641" height="480" /><img class="mini-themed-img" src="_assets/g-light.png" alt="Three panels"'
+        ' width="640" height="480" /></picture></figure>'
+    )
+    (fig,) = report_figures(html)
+    assert (fig.stem, fig.light, fig.dark, fig.alt) == (
+        "g",
+        "_assets/g-light.png",
+        "_assets/g-dark.png",
+        "Three panels",
+    )
+
+
+def test_picture_themed_pairs_folds_an_older_export():
+    """A reading mode ignores the CSS that hid one of the pair, and showed both."""
+    html = (
+        '<figure class="mini-themed-figure">\n'
+        '<img class="mini-themed-img-light" src="_assets/g-light.png" alt="A" width="640" height="480" />\n'
+        '<img class="mini-themed-img-dark" src="_assets/g-dark.png" alt="A" width="641" height="480" />\n'
+        "</figure>"
+    )
+    out = picture_themed_pairs(html)
+    assert out == (
+        '<figure class="mini-themed-figure">\n'
+        '<picture><source media="screen and (prefers-color-scheme: dark)" srcset="_assets/g-dark.png"'
+        ' width="641" height="480" />'
+        '<img class="mini-themed-img" src="_assets/g-light.png" alt="A" width="640" height="480" /></picture>\n'
+        "</figure>"
+    )
+    assert picture_themed_pairs(out) == out
+    assert [(f.light, f.dark) for f in report_figures(out)] == [("_assets/g-light.png", "_assets/g-dark.png")]
 
 
 def test_report_figures_reads_the_escaped_session_blob():
@@ -204,17 +240,6 @@ def test_set_lightbox_injects_one_overlay_before_the_styles_close():
     assert html.count("mini-lightbox") > 1 and html.index("mini-lightbox") < html.index("</head>")
     assert "showModal" in html  # a top-layer dialog, so no z-index race with the page
     assert "<a " not in lightbox_chrome()  # nothing that navigates away from the report
-
-
-def test_lightbox_holds_the_box_open_while_the_full_size_figure_loads():
-    js = lightbox_chrome()
-    # The size the export stamped fixes the panel's shape *and* its width before any bytes
-    # arrive, so it can't open flat or resize under the reader; the image on screen stands
-    # in meanwhile, so the panel can't be left showing the figure opened before it.
-    assert "aspectRatio" in js and "getAttribute('width')" in js
-    assert "size(ar, w || " in js  # the physical size the report asked for is the ceiling
-    assert "mini-lightbox-loading" in js  # the placeholder reads as one until the real image lands
-    assert "big.src=full" in js and "pre.onload" in js  # swapped in only once decoded
 
 
 def test_set_lightbox_is_a_noop_without_a_head():

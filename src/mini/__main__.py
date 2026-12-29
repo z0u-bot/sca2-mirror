@@ -3,7 +3,7 @@
 
 An experiment is a ``main(ctx)`` DAG (or a single sweep, lowered to one ``ctx.map``). Each subcommand is a quick, stateless call against the durable memo store, so an agent (or you) can drive, poll, and gather without holding a session open:
 
-    python -m mini run    docs/pipeline/experiment.py --watch  # drive a DAG to completion (live bar) python -m mini run    docs/pipeline/experiment.py          # advance one wake, then return python -m mini run    docs/pipeline/experiment.py --budget 2h  # auto-cancel the run past a wall-clock budget python -m mini retry  docs/pipeline/experiment.py          # reset FAILED/CANCELLED, then advance python -m mini ls                                          # experiments + task state python -m mini watch  pipeline                             # block until the run settles, read-only (exit 0 iff DONE) python -m mini watch  pipeline --timeout 10m --json        # bounded wait: exit 0 done / 1 failed / 3 attention / 124 timeout python -m mini status pipeline                             # per-task state + metrics, by NAME (--json for scripts) python -m mini status pipeline --brief                     # aggregate + counts + only tasks needing attention python -m mini results pipeline                            # per-task results python -m mini logs   pipeline <key>                       # a failed task's traceback python -m mini explain pipeline <key>                      # why this re-ran: evidence + attempt timeline python -m mini lineage pipeline                            # provenance: git, who/what ran it, environment, upstreams python -m mini cost    pipeline                            # reconcile the run's Modal cost (post-run billing) python -m mini cancel pipeline                             # stop in-flight tasks python -m mini gc     pipeline                             # plan a memo-storage sweep (--apply to delete) python -m mini gc     --store                              # plan an artifact-CAS sweep (--apply to delete)
+    python -m mini run    docs/pipeline/experiment.py --watch  # drive a DAG to completion (live bar) python -m mini run    docs/pipeline/experiment.py          # advance one wake, then return python -m mini run    docs/pipeline/experiment.py --budget 2h  # auto-cancel the run past a wall-clock budget python -m mini retry  docs/pipeline/experiment.py          # reset FAILED/CANCELLED, then advance python -m mini ls                                          # experiments + task state python -m mini watch  pipeline                             # block until the run settles, read-only (exit 0 iff DONE) python -m mini watch  pipeline --timeout 10m --json        # bounded wait: exit 0 done / 1 failed / 3 attention / 124 timeout python -m mini status pipeline                             # per-task state + metrics, by NAME (--json for scripts) python -m mini status pipeline --brief                     # aggregate + counts + only tasks needing attention python -m mini results pipeline                            # per-task results python -m mini logs   pipeline <key>                       # a failed task's traceback python -m mini explain pipeline <key>                      # why this re-ran: evidence + attempt timeline python -m mini lineage pipeline                            # provenance: git, who/what ran it, environment, upstreams python -m mini cost    pipeline                            # reconcile the run's Modal cost (post-run billing) python -m mini cancel pipeline                             # stop in-flight tasks python -m mini gc     pipeline                             # plan a memo-storage sweep (--apply to delete) python -m mini gc     --store                              # plan an artifact-CAS sweep (--apply to delete) python -m mini gc     --caches                             # plan a sweep of idle cache files (--apply to delete)
 
 State is addressed by experiment NAME (one memo store per experiment). ``--app`` picks the backend; when omitted, every verb follows the backend the experiment was launched on (stamped in ``.mini/<name>/.app``), then ``$MINI_APP`` / ``[tool.mini] app``, then local — so after ``run --app modal``, a plain ``status`` reads the Modal control plane.
 """
@@ -25,7 +25,7 @@ from typing import Any, cast
 
 from mini.apparatus import Apparatus
 from mini.experiment import Experiment, load_experiment
-from mini.gc import GRACE_DEFAULT
+from mini.gc import GRACE_DEFAULT, IDLE_DEFAULT
 from mini.local_apparatus import LocalApparatus
 from mini.memo import META_KEY, MemoStore
 from mini.orchestration import BudgetExpired, TaskFailed, retry, tick
@@ -320,7 +320,7 @@ def _worry(rec: dict, rates: dict[str, float]) -> str:
 def _memo_line(rec: dict, rates: dict[str, float] | None = None) -> str:
     """One status line for a memoized task record (shared by `run`/`status`).
 
-    A RUNNING record with no ``env`` yet reads ``queued`` — launched, but no worker has started (see :func:`mini.runs.is_queued`). Its ``heartbeat_at`` is still the launch stamp, so it's shown as time-in-queue, not liveness. *rates* (sibling throughput medians) enables the deviation flags — a cell running far behind its siblings, or projected to overrun its timeout.
+    A RUNNING record with no ``env`` yet reads ``queued`` — launched, but no worker has started (see :func:`mini.runs.is_queued`). Its ``heartbeat_at`` is still the launch stamp, so it's shown as time-in-queue, not liveness. *rates* (sibling throughput medians) enables the deviation flags — a task running far behind its siblings, or projected to overrun its timeout.
     """
     state = _rec_state(rec)
     queued = is_queued(rec)
@@ -580,15 +580,15 @@ def _fmt_counts(current: list[dict]) -> str:
 # below also cover *deviation from expectation* — the class of trouble that used
 # to need a human to notice (seen once: three of five containers running 15–30×
 # slow while every liveness check read green).
-_SLOW_FRACTION = 1 / 3  # of the sibling median before a cell counts as an outlier
+_SLOW_FRACTION = 1 / 3  # of the sibling median before a task counts as an outlier
 _MIN_SIBLINGS = 3  # reporters needed before a median means anything
 _WRONG_WAY_WINDOWS = 3  # consecutive minutes a metric may drift the wrong way before it's worth a look
 
 
 def _fleet_rates(current: list[dict]) -> dict[str, float]:
-    """Median throughput (steps/min) per task fn, over the running cells reporting one.
+    """Median throughput (steps/min) per task fn, over the running tasks reporting one.
 
-    A sweep's own cells are the fair yardstick for each other: same code, same shape of work, different container. Below ``_MIN_SIBLINGS`` reporters there's no fleet to compare against and the fn is left out.
+    A sweep's own tasks are the fair yardstick for each other: same code, same shape of work, different container. Below ``_MIN_SIBLINGS`` reporters there's no fleet to compare against and the fn is left out.
     """
     rates: dict[str, list[float]] = {}
     for rec in current:
@@ -598,7 +598,7 @@ def _fleet_rates(current: list[dict]) -> dict[str, float]:
 
 
 def _slow_outlier(rec: dict, rates: dict[str, float]) -> str | None:
-    """Is this cell crawling relative to its siblings?
+    """Is this task crawling relative to its siblings?
 
     Placement, throttling, a cross-region control plane — all invisible to a liveness probe, which reads green throughout.
     """
@@ -611,7 +611,7 @@ def _slow_outlier(rec: dict, rates: dict[str, float]) -> str | None:
 def _timeout_projection(rec: dict, now: float | None = None) -> str | None:
     """Will this task hit its role timeout before it finishes, at its current rate?
 
-    A timeout sized as a multiple of the expected duration is a safety net right up until throughput drops, at which point it turns into a kill switch — and the task is killed near the end, having burned the whole budget (one sweep lost a cell at step 7,895 of 7,900). Projecting it is the difference between finding out now and finding out at the timeout.
+    A timeout sized as a multiple of the expected duration is a safety net right up until throughput drops, at which point it turns into a kill switch — and the task is killed near the end, having burned the whole budget (one sweep lost a task at step 7,895 of 7,900). Projecting it is the difference between finding out now and finding out at the timeout.
     """
     rate, total, timeout_s = rec.get("steps_per_min"), rec.get("total"), rec.get("timeout_s")
     started = rec.get("started_at")
@@ -657,7 +657,7 @@ def _attention_cause(rec: dict, rates: dict[str, float] | None = None) -> str | 
         return "queued too long" if hb and time.time() - hb > STALE_HEARTBEAT_S else None
     if _rec_state(rec) != RunState.RUNNING:
         # The deviation flags describe a task *now*, and a DONE record keeps the
-        # numbers from its final window forever — so without this, a cell whose last
+        # numbers from its final window forever — so without this, a task whose last
         # minute was slow reads "running under a third of…" after it finished, and a
         # loss that ticked up at the end parks a settled run in the attention list
         # for good. A finished run's numbers are the scientist's problem, not the
@@ -1278,14 +1278,21 @@ _GC_LABEL = {
 def cmd_gc(args: argparse.Namespace) -> None:
     """Reclaim storage no current read path can reach. Dry run unless ``--apply``.
 
-    Two scopes: ``mini gc <name>`` sweeps one experiment's memo state (superseded records with their result dirs, replaced attempt files, orphaned result dirs, staged calls) on whichever backend it ran on; ``mini gc --store`` mark-and-sweeps the project artifact CAS. Neither touches a current record — a DONE result is a future memo hit, and deleting a FAILED record would silently turn a terminal failure into a relaunch.
+    Three scopes: ``mini gc <name>`` sweeps one experiment's memo state (superseded records with their result dirs, replaced attempt files, orphaned result dirs, staged calls) on whichever backend it ran on; ``mini gc --store`` mark-and-sweeps the project artifact CAS; ``mini gc --caches`` deletes cache files unused for longer than ``--idle``. The first two never touch a current record — a DONE result is a future memo hit, and deleting a FAILED record would silently turn a terminal failure into a relaunch.
     """
-    if args.store and args.name:
-        raise SystemExit("pass an experiment name or --store, not both (the store sweep is project-wide)")
+    if sum(map(bool, (args.name, args.store, args.caches))) > 1:
+        raise SystemExit("pass one of an experiment name, --store or --caches (the last two are project-wide)")
     if args.store:
         return _gc_store(args)
+    if args.caches:
+        return _gc_caches(args)
     if not args.name:
-        raise SystemExit("pass an experiment name (memo sweep) or --store (artifact CAS sweep)")
+        raise SystemExit("pass an experiment name (memo sweep), --store (artifact CAS sweep) or --caches")
+    _gc_experiment(args)
+
+
+def _gc_experiment(args: argparse.Namespace) -> None:
+    """Sweep one experiment's memo state. Dry run unless ``--apply``."""
     from mini.gc import apply_gc, plan_gc
 
     apparatus = _build_apparatus(args.name, args)
@@ -1512,6 +1519,30 @@ def _gc_store(args: argparse.Namespace) -> None:
         print(f"dry run — pass --apply to reclaim {_human_size(plan.size)}")
 
 
+def _gc_caches(args: argparse.Namespace) -> None:
+    """Delete files in the shareable caches (weave and warm) unused for longer than ``--idle``. Dry run unless ``--apply``."""
+    from mini.gc import CACHE_DIRS, apply_cache_gc, plan_cache_gc
+    from mini.runs import cache_root
+
+    root = cache_root()
+    plan = plan_cache_gc(root, idle=duration(args.idle))
+    print(f"caches under {root.resolve()} — gc plan (unused for {args.idle}):")
+    for name in CACHE_DIRS:
+        if name in plan.skipped:
+            print(f"  {name}/: skipped (a symlink, or outside the cache root)")
+            continue
+        total, idle = plan.total_size[name], plan.idle_size[name]
+        print(f"  {name}/: {plan.total_files[name]} file(s), {_human_size(total)}; idle {_human_size(idle)}")
+    if not plan.idle:
+        print("  nothing to collect")
+        return
+    if args.apply:
+        apply_cache_gc(root, plan)
+        print(f"reclaimed {_human_size(plan.size)}")
+    else:
+        print(f"dry run — pass --apply to reclaim {_human_size(plan.size)}")
+
+
 def cmd_cancel(args: argparse.Namespace) -> None:
     apparatus = _build_apparatus(args.name, args)
     keys = [args.key] if args.key else None
@@ -1581,7 +1612,7 @@ def main() -> None:
             action="store_true",
             dest="keep_stale",
             help="bounded hotfix: serve DONE results even where the code has since changed, "
-            "re-running only cells that never finished (default: a stale DONE re-runs too)",
+            "re-running only tasks that never finished (default: a stale DONE re-runs too)",
         )
         p.add_argument(
             "--budget",
@@ -1600,7 +1631,7 @@ def main() -> None:
             "--region",
             default=None,
             help="pin Modal containers to a region, e.g. us-east (--app modal; default: "
-            "[tool.mini] region, else Modal's choice — which may place a sweep's cells "
+            "[tool.mini] region, else Modal's choice — which may place a sweep's tasks "
             "on different continents, far from the shared Volume/Dict). Costs a region "
             "premium; a role's own region= wins over this",
         )
@@ -1714,11 +1745,17 @@ def main() -> None:
 
     p = sub.add_parser(
         "gc",
-        help="reclaim stale storage — an experiment's memo state by name, or --store for the artifact CAS "
-        "(dry run by default)",
+        help="reclaim stale storage — an experiment's memo state by name, --store for the artifact CAS, "
+        "or --caches for the weave and warm caches (dry run by default)",
     )
-    p.add_argument("name", nargs="?", help="experiment to sweep (omit with --store)")
+    p.add_argument("name", nargs="?", help="experiment to sweep (omit with --store or --caches)")
     p.add_argument("--store", action="store_true", help="mark-and-sweep the project artifact store instead")
+    p.add_argument("--caches", action="store_true", help="delete files in the weave and warm caches unused for --idle")
+    p.add_argument(
+        "--idle",
+        default=IDLE_DEFAULT,
+        help=f"delete cache files unused for longer than this (cache sweep; default {IDLE_DEFAULT})",
+    )
     p.add_argument(
         "--grace",
         default=GRACE_DEFAULT,
