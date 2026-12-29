@@ -656,9 +656,6 @@ SPLIT_ROWS = 24
 the rest wait for the next step (`train_routed(split_rows=...)`)."""
 
 TRAIN_CONDITIONS: dict[str, dict[str, Any]] = {
-    # The anchor (its pull and anti terms in the loss, on the recipe's schedules) with no mask, trained by the
-    # masking scout's loop at 1 in 2, as the scout's `anchor-r50` was at 1 in 50. It takes three passes as it is.
-    "anchor-r2": ms.CONDITIONS["anchor-r50"] | {"rate": "r2", "keep": True},
     # The best stream-wide recipe (the mask-push experiment's flat faint mute) on batches split by label.
     "split-faint-flat-r2": mp.CONDITIONS["push-out-faint-flat-r2"] | {"split_rows": SPLIT_ROWS},
 }
