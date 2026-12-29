@@ -726,7 +726,10 @@ def _capture():
         del state, params
         return jax.tree.map(jnp.zeros_like, updates), updates
 
-    return optax.GradientTransformation(lambda p: jax.tree.map(jnp.zeros_like, p), update)
+    def init(params):
+        return jax.tree.map(jnp.zeros_like, params)
+
+    return optax.GradientTransformation(init, update)
 
 
 def _lined_model():
