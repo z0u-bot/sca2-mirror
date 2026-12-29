@@ -82,6 +82,7 @@ def stream_and_logits_routed(
     masks: Float[Array, "L1 B T C"],
     outward: Float[Array, "L1 B T C"] | None = None,
     block_local: bool = False,
+    writers_only: bool = False,
 ) -> tuple[Float[Array, "L1 B T C"], Float[Array, "B T V"]]:
     """`NGPT.stream_and_logits` with a gradient mask on the state at every slice (`route_gradient`).
 
@@ -90,7 +91,9 @@ def stream_and_logits_routed(
     point away from zero (`mute_outward`), after *masks*.
 
     Under *block_local* the masks at slice *i + 1* reach only the parameters of block *i*, the block that writes
-    that slice, and the gradient passed back to the block's input is plain (`RouteSpec.block_local`).
+    that slice, and the gradient passed back to the block's input is plain (`RouteSpec.block_local`). With
+    *writers_only* too, the masks reach only the block's output projections, and its other parameters learn from the
+    plain gradient (`RouteSpec.writers_only`).
     """
 
     def route(h, i):
@@ -106,8 +109,9 @@ def stream_and_logits_routed(
         if block_local:
             # Two copies of the block: one reaches the parameters through the masks, the other reaches the input
             # with the plain gradient. The second adds exactly zero in the forward pass.
-            to_params = route(run_block(block, jax.lax.stop_gradient(x)), i + 1)
-            to_input = run_block(_stop_params(block), x)
+            masked, plain = _split_writers(block) if writers_only else (block, _stop_params(block))
+            to_params = route(run_block(masked, jax.lax.stop_gradient(x)), i + 1)
+            to_input = run_block(plain, x)
             x = to_params + (to_input - jax.lax.stop_gradient(to_input))
         else:
             x = route(run_block(block, x), i + 1)
@@ -118,6 +122,20 @@ def stream_and_logits_routed(
 def _stop_params(module: PyTree) -> PyTree:
     """*module* with no gradient reaching its arrays."""
     return jax.tree.map(lambda a: jax.lax.stop_gradient(a) if eqx.is_inexact_array(a) else a, module)
+
+
+def _block_writers(block: Block) -> tuple:
+    return block.attn.proj.weight, block.mlp.proj.weight
+
+
+def _split_writers(block: Block) -> tuple[Block, Block]:
+    """Two copies of *block*: one where gradient reaches only the output projections, and one where it reaches
+    every array but those.
+    """
+    stopped = _stop_params(block)
+    only = eqx.tree_at(_block_writers, stopped, _block_writers(block))
+    rest = eqx.tree_at(_block_writers, block, tuple(jax.lax.stop_gradient(w) for w in _block_writers(block)))
+    return only, rest
 
 
 @dataclass(frozen=True)
@@ -200,6 +218,10 @@ class RouteSpec:
     and the gradient passed back to earlier blocks is plain. The masks then act once on each block, where on the
     backprop the mask at a slice reaches every block before it, compounding with depth. The embedding table keeps
     the mask at slice 0 as before. It costs a second forward pass of each block."""
+    writers_only: bool = False
+    """Under `block_local`, whether the masks reach only the block's output projections (attention and MLP), the
+    weights that write onto the stream. The block's readers (the attention's query, key and value projection and the
+    MLP's up-projection) and its gains learn from the plain gradient, as the earlier blocks do."""
     anti_term: bool = False
     reader_mask: bool = False
 
@@ -368,7 +390,8 @@ def _join_two_part(g_rest: PyTree, g_lab: PyTree, model: NGPT, spec: RouteSpec, 
     return jax.tree.map(lambda a, b, k: a + b * k, g_rest, g_lab, reader_keep(model, spec))
 
 
-def _two_part_grads(model: NGPT, x, y, lab, masks, outward, terms, block_local: bool = False) -> tuple:
+def _two_part_grads(model: NGPT, x, y, lab, masks, outward, terms, block_local: bool = False,
+                    writers_only: bool = False) -> tuple:  # fmt: skip
     """The gradients of the task loss on the positions weighted by *lab* and on the rest (with the *terms* on the
     states), from one forward pass; also the task loss and the states.
     """
@@ -378,7 +401,7 @@ def _two_part_grads(model: NGPT, x, y, lab, masks, outward, terms, block_local: 
     lab = lab * scored
 
     def parts(p):
-        states, logits = stream_and_logits_routed(eqx.combine(p, static), x, masks, outward, block_local)
+        states, logits = stream_and_logits_routed(eqx.combine(p, static), x, masks, outward, block_local, writers_only)
         losses = _per_token_ce(logits, y)
         extra = terms(states)
         return (jnp.sum(losses * (scored - lab)) / n + extra, jnp.sum(losses * lab) / n), (states, extra)
@@ -411,6 +434,8 @@ def make_routed_train_step(  # noqa: C901 — one step with the options of the m
         raise ValueError("the pull term needs a pooled anchor (tau set)")
     if (spec.scheduled_focus or spec.focus_selects) and spec.tau is None:
         raise ValueError("a scheduled or selecting focus needs a focused mask (tau set)")
+    if spec.writers_only and not spec.block_local:
+        raise ValueError("writers_only needs block_local")
     if spec.focus_selects_slices and not (spec.focus_selects and spec.slice_tau is not None):
         raise ValueError("selecting over slices needs a selecting focus with slice_tau set")
     pull_w = None if pull is None or pull.slice_w is None else jnp.asarray(pull.slice_w, dtype=jnp.float32)
@@ -472,7 +497,7 @@ def make_routed_train_step(  # noqa: C901 — one step with the options of the m
             return loss
 
         def loss_fn(m):
-            states, logits = stream_and_logits_routed(m, x, masks, outward, spec.block_local)
+            states, logits = stream_and_logits_routed(m, x, masks, outward, spec.block_local, spec.writers_only)
             task = cross_entropy(logits, y)
             return task + terms(states), (task, states)
 
@@ -482,7 +507,9 @@ def make_routed_train_step(  # noqa: C901 — one step with the options of the m
             # labelled part is kept off the readers' other input columns; under `update_mute` the rest is muted on
             # the writers.
             lab = (labelled > 0).astype(jnp.float32) if spec.update_mute else labelled
-            g_rest, g_lab, task, states = _two_part_grads(model, x, y, lab, masks, outward, terms, spec.block_local)
+            g_rest, g_lab, task, states = _two_part_grads(
+                model, x, y, lab, masks, outward, terms, spec.block_local, spec.writers_only
+            )
             grads = _join_two_part(g_rest, g_lab, model, spec, push_v)
         else:
             (_, (task, states)), grads = eqx.filter_value_and_grad(loss_fn, has_aux=True)(model)

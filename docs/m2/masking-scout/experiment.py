@@ -293,6 +293,7 @@ def method_of(c: dict[str, Any]):
             anti_term=c.get("anti_term", False),
             reader_mask=c.get("readers", False),
             block_local=c.get("block_local", False),
+            writers_only=c.get("writers_only", False),
             scheduled_focus="tau_start" in c,
             focus_selects=c.get("selects", False),
             focus_selects_slices=c.get("selects") == "slices",

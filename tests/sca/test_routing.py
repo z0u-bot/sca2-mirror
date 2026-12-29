@@ -714,3 +714,35 @@ def test_a_block_local_mask_stops_only_the_block_that_writes_its_slice():
     leaves_close(blocks(local)[0], blocks(plain)[0], atol=1e-5)
     leaves_close(blocks(local)[2], blocks(plain)[2], atol=1e-5)
     assert all(jnp.all(a == 0) for a in jax.tree.leaves(eqx.filter(blocks(backprop)[0], eqx.is_inexact_array)))
+
+
+def _writer_grads_of(m, x, masks):
+    def loss(p):
+        _, logits = stream_and_logits_routed(p, x, masks, None, True, True)
+        return jnp.sum(logits**2)
+
+    return eqx.filter_grad(loss)(m)
+
+
+def test_a_writer_mask_reaches_only_the_writers():
+    m = model()
+    x = jr.randint(jr.key(1), (2, 12), 4, 30)
+    ones = jnp.ones((len(m.transformer.blocks) + 1, 2, 12, model_config().n_embd))
+    masks = ones.at[2].multiply(0.3).at[3].set(0.0)
+    states, logits = stream_and_logits_routed(m, x, masks, None, True, True)
+    assert jnp.array_equal(states, m.residual_stream(x))
+    writers, local, plain = _writer_grads_of(m, x, masks), _grads_of(m, x, masks, True), _grads_of(m, x, ones, False)
+    for b in range(len(m.transformer.blocks)):
+        w, lo, pl = (g.transformer.blocks[b] for g in (writers, local, plain))
+        # The output projections learn as under the whole-block mask; everything else in the block as with no mask.
+        for get in (lambda k: k.attn.proj.weight, lambda k: k.mlp.proj.weight):
+            np.testing.assert_allclose(get(w), get(lo), atol=1e-5)
+        for get in (lambda k: k.attn.qkv.weight, lambda k: k.mlp.fc.weight):
+            np.testing.assert_allclose(get(w), get(pl), atol=1e-5)
+    assert jnp.all(writers.transformer.blocks[2].mlp.proj.weight == 0)
+    assert not jnp.all(writers.transformer.blocks[2].mlp.fc.weight == 0)
+
+
+def test_writers_only_needs_block_local():
+    with pytest.raises(ValueError):
+        make_routed_train_step(optax.adam(1e-3), RouteSpec(writers_only=True), 4)
