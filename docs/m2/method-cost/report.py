@@ -206,6 +206,29 @@ def split_table() -> str:
     return head + "\n".join(rows)
 
 
+EQ = BODY["equivalence"]
+EQ_ROWS = {
+    "plain": "Plain step (rounding alone)",
+    "sca": "Loss terms (SCA recipe)",
+    "bp-focus-mute": "Backprop mask, focused, directional mute",
+    "blk-focus-mute": "Block-local update mask + mute",
+    "bp-wrong": "Backprop recipe, plain step on the labelled microbatch",
+}
+EQ_SPLIT = max(EQ[k]["rel"] for k in ("sca", "bp-focus-mute", "blk-focus-mute"))
+
+
+def sci(x: float) -> str:
+    """A small number as a power of ten, for a table."""
+    m, e = f"{x:.1e}".split("e")
+    return f"{m} × 10<sup>{int(e)}</sup>".replace("-", "−")
+
+
+def equiv_table() -> str:
+    head = "| recipe | whole gradient | largest weight array |\n|---|--:|--:|\n"
+    rows = [f"| {label} | {sci(EQ[k]['rel'])} | {sci(EQ[k]['worst'])} |" for k, label in EQ_ROWS.items()]
+    return head + "\n".join(rows)
+
+
 def by_label(label: str) -> dict:
     (m,) = [m for m in METHODS if m["label"] == label]
     return m
@@ -221,7 +244,7 @@ rf"""
 
 /// tip |
 <!-- lede -->
-On today's batches, which mix labelled and unlabelled contexts, the loss terms cost what a plain training step costs. Most of the masks take one or two extra passes through the model, up to about twice the plain step. Split the batches by label and every method we tried comes back to about the plain cost, except the block-local update mask. On our corpus the split loses nothing to padding.[^padding]
+On today's batches, which mix labelled and unlabelled contexts, the loss terms cost what a plain training step costs. Most of the masks take one or two extra passes through the model, up to about twice the plain step. Split the batches by label and every method we tried comes back to about the plain cost, except the block-local update mask. On our corpus the split loses nothing to padding.[^padding] Splitting the microbatches within each optimizer step, rather than whole steps, gives the same update as the mixed batch, so the split leaves training as it is.
 
 [^padding]: Padding: empty slots left at the end of a window when the contexts don't fill it.
 ///
@@ -235,6 +258,7 @@ Nothing here trains a model. Each method builds its training step the way the ru
 - [Passes per step on mixed batches (E1)](#passes-per-step-on-mixed-batches-e1): the loss terms and the unfocused backprop mask cost the same three forward passes as a plain step. The focused backprop mask adds one. Each method that keeps the update from labelled contexts apart from the rest runs the backward pass twice, for five or six.
 - [Time per step (E2)](#time-per-step-e2): once the recompute in the built steps is counted,[^recompute] the time follows the passes, from about 1.2 to about 2 times the plain step. SGTM alone skips the recompute, so it looks cheaper than it is at the widest model. At our own small width, every method costs a little more relative to the plain step.
 - [Split batches (E3)](#split-batches-e3): on a batch that is all labelled or all unlabelled, every update mask acts after a single backward pass, so every method but the block-local one takes three passes on either kind. The focused backprop mask takes its extra pass only on the rare labelled batch. Packing whole contexts loses nothing on our corpus.
+- [The same update from split microbatches (E4)](#the-same-update-from-split-microbatches-e4): for the SCA recipe, the best backprop recipe and the best block-local recipe, one step summed over microbatches split by label gives the gradient of the mixed step to within float rounding.
 
 [^recompute]: Recompute: rather than storing each block's activations for the backward pass, the step runs the block forward again when it needs them. This saves memory at the cost of extra work.
 
@@ -332,6 +356,27 @@ On text whose contexts vary in length, packing would leave some room at the end 
 
 # %%
 
+rf"""
+## The same update from split microbatches (E4)
+
+A split stream of whole batches would change what the optimizer sees: a labelled batch now and then, where the runs now see a few labelled contexts in every batch. But a large run builds each optimizer step from many microbatches, by gradient accumulation or on data-parallel replicas, and the split can happen there. Each microbatch holds only labelled or only unlabelled contexts and takes the cheap step built for its kind; its gradient is masked on the spot and then summed with the others into one update. Attention stays within a context, so the sum should be the gradient of the mixed step. We check that on one step.
+
+The check builds a mixed batch of {DESIGN["batch"]} windows, {DESIGN["n_lab_windows"]} of them holding only labelled contexts, at our own width. It takes the gradient of the mixed step, and the gradient summed over the two microbatches, each weighted by its share of the tokens. The anchor term is a mean over the labelled contexts, which all sit in the labelled microbatch, so that microbatch takes the pull at its weight over its share. The steps on the microbatches are the split steps of E3. With the same gradient, the optimizer takes the same update.
+
+{equiv_table()}
+
+/// caption
+Size of the difference between the gradient of the mixed step and the gradient summed over split microbatches, over the size of the mixed gradient: over every weight, and for the single weight array where it is largest. The plain step gives the size of float rounding alone; the last row takes the plain step on the labelled microbatch in place of the backprop recipe, as a difference the check would catch.
+///
+
+For all three recipes the difference is as small as for the plain step, so it comes from rounding alone (the order of the sums changes). Leaving the mask off the labelled microbatch moves the gradient by about {EQ["bp-wrong"]["rel"]:.0%} overall, and by much more on the weights it touches most, so the check can tell the two apart.
+
+<!-- REVIEW: the timings of E1 to E3 ran before the steps without a mute (`bp-focus`, `bp-flat`, `blk-focus`) stopped passing a symmetric 0.005 push; that changes one multiply on the way back and nothing in the cost, but it would have spoiled this check, so the check runs on the corrected steps. Verify: `_routed` in experiment.py. -->
+So a run could take the cheap split steps without changing its training, as long as it splits the microbatches within a step and not the steps themselves. At our own size this would likely cost something, since two small dispatches take longer than one (we did not time it); where a step is already built from many microbatches, it should cost nothing more.
+"""
+
+# %%
+
 r"""
 ## Discussion
 
@@ -343,7 +388,7 @@ The focused mask acts only on the way back, so its focus could come from the sta
 
 The block-local update mask would keep about one extra pass whichever way it was built, because it sends two different gradients back through each block.
 
-Splitting batches by label has costs of its own that this report does not measure. The optimizer would see a labelled batch only now and then, and all at once, where now it sees a few labelled contexts in every batch; whether that changes how well a method localizes would need training runs. And on real text, where a label might mark a passage within a longer document, splitting would mean cutting documents at the labels.
+Splitting whole optimizer steps by label would change what the optimizer sees, and we have not tested that; splitting the microbatches within a step does not (E4). On real text, where a label might mark a passage within a longer document, splitting would mean cutting documents at the labels.
 """
 
 # %%
