@@ -13,6 +13,7 @@ The idea: move the checks into a real git `pre-push` hook (say `.githooks/pre-pu
 To check:
 
 - The cloud setup script, or `./go install`, needs to set `core.hooksPath` in every container, the way the setup script now copies the Claude hooks (see "Hooks in project threads" in `eng/operations.md`). A container without it would push unchecked, and CI would still catch the problem, later.
+- Consider what the change could make worse. The PreToolUse form may have been chosen on purpose: one recollection is that agents reaching a blocked push late in a task had to revisit finished work, which was frustrating. Look for the reason (`git log` on the hook, `eng/`) before moving it.
 - Keep the PreToolUse hook only as a fallback that steps aside when `core.hooksPath` is set, or drop it.
 - A git hook's output arrives inside a failed push, not as a hook message. Check that the refusal text (what to fix, how to bypass) still reads clearly there.
 
