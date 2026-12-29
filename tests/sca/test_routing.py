@@ -897,3 +897,31 @@ def test_train_routed_runs_on_batches_split_by_label(data_dir, tmp_path):
     _, metrics, traj = run(data_dir, tmp_path / "run", spec, crop="whole", split_rows=3, split_slot=12)
     assert len(metrics) == 6 and np.isfinite(traj["val_loss"]).all()
     assert len(traj["split_lines"]) == 6 and traj["split_lines"].sum() > 0 and traj["split_waited"].sum() > 0
+
+
+def test_weighted_reader_masks_take_the_mask_of_the_slice_they_read():
+    from sca.routing import stream_and_logits_weight_masked
+
+    m = model()
+    x = jr.randint(jr.key(1), (2, 12), 4, 30)
+    L1, C = len(m.transformer.blocks) + 1, model_config().n_embd
+    ones = jnp.ones((L1, 2, 12, C))
+
+    def grads(masks):
+        def loss(p):
+            _, logits = stream_and_logits_weight_masked(p, x, None, None, None, (1, 2), (0,), masks)
+            return jnp.sum(logits**2)
+
+        return eqx.filter_grad(loss)(m)
+
+    plain, full = grads(ones), grads(ones.at[1].set(ones[1] * 0.0).at[1, ..., 0].set(1.0))
+    blocks = lambda g: g.transformer.blocks  # noqa: E731
+    leaves_close(blocks(full)[2], blocks(plain)[2], atol=1e-5)  # block 2 reads slice 2, left whole
+    q = blocks(full)[1].attn.qkv.weight
+    assert jnp.all(q[:, 1:] == 0) and not jnp.all(q[:, 0] == 0)  # block 1 learns only from e₁ of its input
+    np.testing.assert_allclose(blocks(full)[1].attn.proj.weight, blocks(plain)[1].attn.proj.weight, atol=1e-5)
+
+
+def test_reader_weighted_needs_reader_update():
+    with pytest.raises(ValueError):
+        make_routed_train_step(optax.adam(1e-3), RouteSpec(reader_weighted=True), 4)

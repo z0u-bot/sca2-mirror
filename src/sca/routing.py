@@ -204,13 +204,16 @@ def stream_and_logits_weight_masked(
     reader_labelled: Float[Array, "B T"] | None,
     reader_blocks: tuple[int, ...] = (),
     axes: tuple[int, ...] = ANCHOR_AXES,
+    reader_masks: Float[Array, "L1 B T C"] | None = None,
 ) -> tuple[Float[Array, "L1 B T C"], Float[Array, "B T V"]]:
     """`NGPT.stream_and_logits` with masks on weight gradients alone (`RouteSpec.writer_update`,
     `RouteSpec.reader_update`). The forward pass is the model's own, and the gradient through the stream is plain.
 
     The output projections of block *i* take *writer_keep* and *writer_outward* at slice *i + 1*. The readers of
     each block in *reader_blocks* (query, key and value; MLP up-projection) take their weight gradient from only
-    the *axes* components of their input, in proportion to *reader_labelled* at each position.
+    the *axes* components of their input, in proportion to *reader_labelled* at each position. With
+    *reader_masks* in place of *reader_labelled*, block *i* takes `reader_masks[i]` on its input instead: the pull
+    mask of the slice it reads, so the readers are masked where and as strongly as the writer of that slice.
     """
     x = model.embed(idx)
     states = [x]
@@ -230,11 +233,12 @@ def stream_and_logits_weight_masked(
                 block,
                 (_masked(block.attn.proj, ok, None, ow), _masked(block.mlp.proj, ok, None, ow)),
             )
-        if reader_keep_ is not None and i in reader_blocks:
+        rk = reader_keep_ if reader_masks is None else reader_masks[i]
+        if rk is not None and i in reader_blocks:
             block = eqx.tree_at(
                 lambda b: (b.attn.qkv, b.mlp.fc),
                 block,
-                (_masked(block.attn.qkv, None, reader_keep_), _masked(block.mlp.fc, None, reader_keep_)),
+                (_masked(block.attn.qkv, None, rk), _masked(block.mlp.fc, None, rk)),
             )
         x = run_block(block, x)
         states.append(x)
@@ -340,6 +344,10 @@ class RouteSpec:
     position: the query, key and value projection and the MLP up-projection of block *i*, for *i* in `slices`,
     take their weight gradient from the axis components of their input at the positions weighted by `labelled`,
     and from every component elsewhere. The one-pass, per-position form of `reader_mask` (`masked_matmul`)."""
+    reader_weighted: bool = False
+    """Under `reader_update`, whether the readers of block *i* take the pull mask of slice *i* on their input, in
+    place of a whole mask at every labelled position: scaled by the route strength and the focus, as the writer of
+    that slice is."""
 
 
 def reader_keep(model: NGPT, spec: RouteSpec) -> PyTree:
@@ -537,6 +545,8 @@ def _check_spec(spec: RouteSpec, pull: AnchorSpec | None) -> None:
         raise ValueError("writers_only needs block_local")
     if spec.focus_selects_slices and not (spec.focus_selects and spec.slice_tau is not None):
         raise ValueError("selecting over slices needs a selecting focus with slice_tau set")
+    if spec.reader_weighted and not spec.reader_update:
+        raise ValueError("reader_weighted needs reader_update")
     if (spec.writer_update or spec.reader_update) and spec.block_local:
         raise ValueError("weight masks and block-local masks are two forms of the same mask; pick one")
 
@@ -598,9 +608,10 @@ def _routed_grads(spec: RouteSpec, n_lines: int, pull: AnchorSpec | None, two_pa
                     x,
                     masks if spec.writer_update else None,
                     outward if spec.writer_update else None,
-                    labelled if spec.reader_update else None,
+                    labelled if spec.reader_update and not spec.reader_weighted else None,
                     pull_sel,
                     spec.axes,
+                    masks if spec.reader_update and spec.reader_weighted else None,
                 )
             return stream_and_logits_routed(m, x, masks, outward, spec.block_local, spec.writers_only)
 
