@@ -644,7 +644,146 @@ def publish(timed: dict, stored: dict, padded: dict, equiv: dict) -> dict:
     return {"n_tasks": len(timed)}
 
 
+# --- Training on split batches (E5) -----------------------------------------------------------------------------------
+
+ms = _load_sibling("masking-scout", "method_cost_ms")
+mp = _load_sibling("mask-push", "method_cost_mp")
+
+TRAIN_SEEDS: tuple[int, ...] = (900, 901, 902, 903)
+"""The masking scout's seeds, where the comparison runs of the mask-push experiment were trained."""
+SPLIT_ROWS = 24
+"""Lines in the labelled microbatch of a split step. About 14 labelled lines come in a batch at 1 in 2 labels;
+the rest wait for the next step (`train_routed(split_rows=...)`)."""
+
+TRAIN_CONDITIONS: dict[str, dict[str, Any]] = {
+    # The anchor (its pull and anti terms in the loss, on the recipe's schedules) with no mask, trained by the
+    # masking scout's loop at 1 in 2, as the scout's `anchor-r50` was at 1 in 50. It takes three passes as it is.
+    "anchor-r2": ms.CONDITIONS["anchor-r50"] | {"rate": "r2", "keep": True},
+    # The best stream-wide recipe (the mask-push experiment's flat faint mute) on batches split by label.
+    "split-faint-flat-r2": mp.CONDITIONS["push-out-faint-flat-r2"] | {"split_rows": SPLIT_ROWS},
+}
+TRAIN_STAGE = "smoke"
+"""`smoke` (one split run, eight epochs, on the dev store) or `train` (every condition at every seed)."""
+TRAIN_PREFIX = "reports/m2/method-cost/train"
+TRAIN_RESULTS_REF = TRAIN_PREFIX + "/results"
+TRAIN_SELECTION_REF = TRAIN_PREFIX + "/selection"
+
+
+def train_label_of(condition: str, seed: int, epochs: int) -> str:
+    return f"method-cost-{condition}-s{seed}" + ("" if epochs == ms.EPOCHS else f"-x{epochs}")
+
+
+def publish_trained(rows: list[dict], draws: list[dict], trained: list[dict], scored: list[dict], axes: list[dict],
+                    selection: list[dict]) -> dict:  # fmt: skip
+    """Every run's checkpoint, trajectory and scores, under `TRAIN_PREFIX`, in the masking scout's layout."""
+    import json
+
+    from mini.store import put, set_ref
+
+    axes_of = {a["label"]: a for a in axes}
+    runs = {}
+    for r, d, t, s in zip(rows, draws, trained, scored, strict=True):
+        set_ref(f"{TRAIN_PREFIX}/checkpoints/{r['label']}", t["checkpoint"])
+        if "kept_checkpoints" in t:
+            set_ref(f"{TRAIN_PREFIX}/kept/{r['label']}", t["kept_checkpoints"])
+        runs[r["label"]] = {
+            "kind": r["kind"], "condition": r["condition"], "model_seed": r["model_seed"],
+            "n_labelled": d["n_labelled"], "n_anchored": d["n_anchored"], "traj": t["traj"],
+            "val_loss": t["val_loss"], "train_loss": t["train_loss"], "score": s, "axes": axes_of.get(r["label"]),
+        }  # fmt: skip
+    body = {"ops": list(ms.OP_NAMES), "anchored_op": ms.ANCHORED_OP, "runs": runs}
+    set_ref(TRAIN_RESULTS_REF, put(json.dumps(body).encode(), name="method-cost-train-results.json"))
+    sel = {"runs": {m["label"]: {k: v for k, v in m.items() if k != "label"} for m in selection}}
+    set_ref(TRAIN_SELECTION_REF, put(json.dumps(sel).encode(), name="method-cost-train-selection.json"))
+    return {"labels": list(runs)}
+
+
+def train_runs(ctx: Ctx, runs: tuple[tuple[str, int], ...], epochs: int = ms.EPOCHS, publishes: bool = True) -> dict:
+    """Draw each run's labels, train it to *epochs* with the masking scout's loop, score it, and publish."""
+    resolved = ctx.run(fl.ex2222.resolve_reused, [], role="prep")
+    seeds = sorted({s for _, s in runs})
+    base = {
+        r["model_seed"]: r for r in fl.rows_of(resolved["meta"], [(fl.DEFAULT_RATE, s) for s in seeds], None, epochs)
+    }
+    rows = [base[s] | {"kind": c, "condition": TRAIN_CONDITIONS[c], "label": train_label_of(c, s, epochs)} for c, s in runs]  # fmt: skip
+    n = len(rows)
+    draw_keys = sorted({(r["model_seed"], r["condition"]["rate"]) for r in rows})
+    draws = ctx.map(
+        fl.draw_labels,
+        [resolved["labels"]] * len(draw_keys),
+        [s for s, _ in draw_keys],
+        [ms.RATES[t] for _, t in draw_keys],
+        ["" if t == fl.DEFAULT_RATE else f"-{t}" for _, t in draw_keys],
+        role="prep",
+    )
+    by_key = dict(zip(draw_keys, draws, strict=True))
+    row_draws = [by_key[r["model_seed"], r["condition"]["rate"]] for r in rows]
+    stride = [
+        max(1, round(ms.fc.sps.TRAJ_STRIDE_EPOCHS * fl.ex2222.ex2217.epoch_length_of(resolved["meta"].total_tokens, r["config"])))
+        for r in rows
+    ]  # fmt: skip
+    done = ctx.map(
+        ms.train_one,
+        [r["config"] for r in rows],
+        [r["condition"] for r in rows],
+        [r["anchor"] for r in rows],
+        [r["anti"] for r in rows],
+        [resolved["corpus"]] * n,
+        [d["labels"] for d in row_draws],
+        [resolved["probes"]] * n,
+        [resolved["holdout"]] * n,
+        stride,
+        [r["label"] for r in rows],
+        [r["model_seed"] for r in rows],
+        role="train",
+    )
+    scored = ctx.map(
+        ms.score_one,
+        [t["checkpoint"] for t in done],
+        [r["condition"] for r in rows],
+        [resolved["holdout"]] * n,
+        [r["label"] for r in rows],
+        role="measure",
+    )
+    if not publishes:
+        return {"runs": [{k: s.get(k) for k in ("label", "clean", "null", "edit_e1")} for s in scored],
+                "split": [{k: v for k, v in t["traj"].items() if k.startswith("split_")} for t in done]}  # fmt: skip
+    axes = ctx.map(
+        ms.fc.rb.axes_one,
+        [t["checkpoint"] for t in done],
+        [resolved["holdout"]] * n,
+        [r["label"] for r in rows],
+        [None] * n,
+        role="measure",
+    )
+    masked = [i for i, r in enumerate(rows) if r["condition"].get("tau") is not None]
+    selection = ctx.map(
+        ms.selection_one,
+        [done[i]["checkpoint"] for i in masked],
+        [resolved["holdout"]] * len(masked),
+        [rows[i]["label"] for i in masked],
+        [rows[i]["condition"] for i in masked],
+        [done[i].get("kept_checkpoints") for i in masked],
+        [tuple(done[i].get("kept_epochs", ())) for i in masked],
+        role="measure",
+    )
+    return ctx.run(publish_trained, rows, row_draws, done, scored, axes, selection, role="prep")
+
+
+def train_main(ctx: Ctx) -> dict:
+    if TRAIN_STAGE == "smoke":
+        return train_runs(ctx, (("split-faint-flat-r2", TRAIN_SEEDS[0]),), epochs=8, publishes=False)
+    return train_runs(ctx, tuple((c, s) for c in TRAIN_CONDITIONS for s in TRAIN_SEEDS))
+
+
 def main(ctx: Ctx) -> dict:
+    trained = train_main(ctx)
+    if TRAIN_STAGE == "smoke":
+        return trained
+    return measure_main(ctx) | {"trained": trained}
+
+
+def measure_main(ctx: Ctx) -> dict:
     resolved = ctx.run(fl.ex2222.resolve_reused, [], role="prep")
     padded = ctx.run(padding_task, resolved["labels"], role="prep")
     timed, waiting = {}, []
@@ -671,11 +810,18 @@ def main(ctx: Ctx) -> dict:
     return ctx.run(publish, timed, stored, padded, equiv, role="prep")
 
 
-COMPUTE: dict[str, Any] = {"prep": dict(cpu=2, timeout=1800), "count": dict(cpu=4, memory=16384, timeout=3600)} | {
-    f"{card}-d{width}-r{r}": dict(gpu=card, timeout=3600)
-    for card in CARDS
-    for width in WIDTHS
-    for r in range(REPLICAS[width])
-}
+COMPUTE: dict[str, Any] = (
+    {k: v for k, v in ms.COMPUTE.items() if k in ("train", "measure")}
+    | {
+        "prep": dict(cpu=2, timeout=1800),
+        "count": dict(cpu=4, memory=16384, timeout=3600),
+    }
+    | {
+        f"{card}-d{width}-r{r}": dict(gpu=card, timeout=3600)
+        for card in CARDS
+        for width in WIDTHS
+        for r in range(REPLICAS[width])
+    }
+)
 
 experiment = Experiment(name="method-cost", main=main, roles=COMPUTE)

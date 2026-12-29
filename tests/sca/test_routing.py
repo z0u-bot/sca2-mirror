@@ -714,3 +714,151 @@ def test_a_block_local_mask_stops_only_the_block_that_writes_its_slice():
     leaves_close(blocks(local)[0], blocks(plain)[0], atol=1e-5)
     leaves_close(blocks(local)[2], blocks(plain)[2], atol=1e-5)
     assert all(jnp.all(a == 0) for a in jax.tree.leaves(eqx.filter(blocks(backprop)[0], eqx.is_inexact_array)))
+
+
+# --- Weight masks and batches split by label --------------------------------------------------------------------------
+
+
+def _capture():
+    """An optimizer that leaves the model where it is and keeps the last gradient as its state."""
+
+    def update(updates, state, params=None):
+        del state, params
+        return jax.tree.map(jnp.zeros_like, updates), updates
+
+    return optax.GradientTransformation(lambda p: jax.tree.map(jnp.zeros_like, p), update)
+
+
+def _lined_model():
+    return build_model(model_config().model_copy(update={"line_mask_token": NEWLINE}), key=jr.key(0))
+
+
+def _routed_batch(seed: int = 3, n_contexts: int = 120):
+    data, ops = corpus(n_contexts)
+    return next(
+        sample_routed_batches(
+            data, data_config(), model_config(), 1, np.random.default_rng(seed), spec_of(ops, 0.7), NEWLINE, 8,
+            crop="whole",
+        )
+    )  # fmt: skip
+
+
+def _step_grads(step, m, *args, **kw):
+    opt = _capture()
+    _, grads, *_ = step(m, opt.init(eqx.filter(m, eqx.is_inexact_array)), *args, **kw)
+    return grads
+
+
+def test_weight_masks_of_ones_give_the_plain_gradient():
+    from sca.routing import stream_and_logits_weight_masked
+
+    m = model()
+    x = jr.randint(jr.key(1), (2, 12), 4, 30)
+    ones = jnp.ones((len(m.transformer.blocks) + 1, 2, 12, model_config().n_embd))
+
+    def grads(fn):
+        return eqx.filter_grad(lambda mm: jnp.sum(fn(mm)[1] ** 2))(m)
+
+    states, logits = stream_and_logits_weight_masked(m, x, ones, ones, jnp.zeros((2, 12)), (0, 1, 2))
+    assert jnp.array_equal(states, m.residual_stream(x))
+    want = grads(lambda mm: stream_and_logits_routed(mm, x, ones))
+    leaves_close(grads(lambda mm: stream_and_logits_weight_masked(mm, x, ones, ones, jnp.zeros((2, 12)), (0, 1, 2))),
+                 want, atol=1e-5)  # fmt: skip
+
+
+def test_a_writer_mask_stops_only_the_writers_of_its_slice():
+    from sca.routing import stream_and_logits_weight_masked
+
+    m = model()
+    x = jr.randint(jr.key(1), (2, 12), 4, 30)
+    ones = jnp.ones((len(m.transformer.blocks) + 1, 2, 12, model_config().n_embd))
+
+    def grads(fn):
+        return eqx.filter_grad(lambda mm: jnp.sum(fn(mm)[1] ** 2))(m)
+
+    masked = grads(lambda mm: stream_and_logits_weight_masked(mm, x, ones.at[2].set(0.0), None, None))
+    plain = grads(lambda mm: stream_and_logits_routed(mm, x, ones))
+    b = masked.transformer.blocks[1]
+    assert jnp.all(b.attn.proj.weight == 0) and jnp.all(b.mlp.proj.weight == 0)
+    # Every other weight, the readers of the same block included, learns as with no mask.
+    for get in (lambda g: g.transformer.blocks[1].attn.qkv.weight, lambda g: g.transformer.blocks[0].mlp.proj.weight,
+                lambda g: g.transformer.blocks[2].attn.proj.weight, lambda g: g.transformer.wte):  # fmt: skip
+        np.testing.assert_allclose(np.asarray(get(masked)), np.asarray(get(plain)), atol=1e-5)
+
+
+def test_a_reader_mask_on_every_position_keeps_only_the_axis_columns():
+    from sca.routing import stream_and_logits_weight_masked
+
+    m = model()
+    x = jr.randint(jr.key(1), (2, 12), 4, 30)
+    g = eqx.filter_grad(
+        lambda mm: jnp.sum(stream_and_logits_weight_masked(mm, x, None, None, jnp.ones((2, 12)), (1,))[1] ** 2)
+    )(m)
+    for w in (g.transformer.blocks[1].attn.qkv.weight, g.transformer.blocks[1].mlp.fc.weight):
+        assert jnp.all(w[:, 1:] == 0) and jnp.any(w[:, 0] != 0)
+    assert jnp.any(g.transformer.blocks[0].attn.qkv.weight[:, 1:] != 0)
+
+
+def test_a_split_batch_keeps_every_line_and_moves_the_labelled_ones():
+    from sca.routing import pack_lines, split_by_label
+
+    x, y, mask, line_id, line_w, retain = _routed_batch()
+    (ux, uy, umask, _, _, _), lines = split_by_label((x, y, mask, line_id, line_w, retain), slot=12)
+    (lx, ly, lmask, lline_id, lline_w), left = pack_lines(lines, 16, line_w.shape[1])
+    weight = mask * np.take_along_axis(line_w, line_id, axis=1)
+    lweight = lmask * np.take_along_axis(lline_w, lline_id, axis=1)
+    uweight = umask * np.take_along_axis(line_w, line_id, axis=1)
+    assert left == 0 and weight.sum() > 0
+    assert uweight.sum() == 0 and lweight.sum() == weight.sum()
+    # Every scored target is in one microbatch or the other, once.
+    assert sorted(np.concatenate([uy[uy != 0], ly[ly != 0]])) == sorted(y[y != 0])
+    _, short = pack_lines(lines, 2, line_w.shape[1])
+    assert short == len(lines[0]) - 2
+
+
+SPLIT_SPECS = {
+    "focused, outward push": RouteSpec(
+        tau=0.1, slice_tau=0.1, focus_abs=True, push_outward=True, push_unlabelled=True, clean_embedding=True
+    ),  # fmt: skip
+    "writers, outward push": RouteSpec(
+        tau=0.1, slice_tau=0.1, focus_abs=True, push_outward=True, push_unlabelled=True, writer_update=True
+    ),  # fmt: skip
+    "writers and readers": RouteSpec(
+        tau=0.1, slice_tau=0.1, push_outward=True, push_unlabelled=True, writer_update=True, reader_update=True
+    ),  # fmt: skip
+    "update mute": RouteSpec(update_mute=True, push_unlabelled=True),
+    "reader mask": RouteSpec(reader_mask=True),
+}
+
+
+@pytest.mark.parametrize("name", list(SPLIT_SPECS))
+def test_a_split_step_has_the_mixed_gradient(name):
+    from sca.routing import make_split_routed_step, pack_lines, split_by_label
+
+    spec = SPLIT_SPECS[name]
+    batch = _routed_batch()
+    x, y, mask, line_id, line_w, retain = batch
+    rest, lines = split_by_label(batch, slot=12)
+    packed, _ = pack_lines(lines, 16, line_w.shape[1])
+    m = _lined_model()
+    n_lines = line_w.shape[1]
+    route, push = jnp.asarray(0.8), jnp.asarray([0.0, 0.3, 0.2, 0.1])
+    mixed = _step_grads(make_routed_train_step(_capture(), spec, n_lines), m, x, y, mask, line_id, route, push, line_w,
+                        retain)  # fmt: skip
+    got = _step_grads(make_split_routed_step(_capture(), spec, n_lines), m, *rest[:4], route, push, *rest[4:], *packed)
+    leaves_close(got, mixed, rtol=1e-4, atol=1e-6)
+    # Leaving the labelled lines in the unlabelled microbatch, unrouted, would differ.
+    wrong = _step_grads(make_routed_train_step(_capture(), spec, n_lines), m, x, y, mask * 0, line_id, route, push,
+                        line_w, retain)  # fmt: skip
+    assert (
+        max(float(jnp.abs(a - b).max()) for a, b in zip(jax.tree.leaves(wrong), jax.tree.leaves(mixed), strict=True))
+        > 1e-4
+    )
+
+
+def test_train_routed_runs_on_batches_split_by_label(data_dir, tmp_path):
+    spec = RouteSpec(tau=0.1, slice_tau=0.1, focus_abs=True, push_outward=True, push_unlabelled=True,
+                     writer_update=True, reader_update=True)  # fmt: skip
+    _, metrics, traj = run(data_dir, tmp_path / "run", spec, crop="whole", split_rows=3, split_slot=12)
+    assert len(metrics) == 6 and np.isfinite(traj["val_loss"]).all()
+    assert len(traj["split_lines"]) == 6 and traj["split_lines"].sum() > 0 and traj["split_waited"].sum() > 0
