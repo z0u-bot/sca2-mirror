@@ -10,6 +10,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from matplotlib.layout_engine import ConstrainedLayoutEngine
 import matplotlib.pyplot as plt
 import numpy as np
 
@@ -129,8 +130,9 @@ WIDTH_MARK = {64: "o", 256: "s", 1024: "D"}
 def cost_draw(alt_text: str, caption: str) -> str:
     @themed(name="method-cost", alt_text=alt_text, caption=caption)
     def _plot() -> plt.Figure:
-        fig, (ax_p, ax_t) = plt.subplots(1, 2, figsize=(6.6, 4.4), layout="constrained", sharey=True)
-        fig.get_layout_engine().set(wspace=0.01)
+        fig, (ax_p, ax_t) = plt.subplots(
+            1, 2, figsize=(6.6, 4.4), layout=ConstrainedLayoutEngine(wspace=0.01), sharey=True
+        )
         labels = [m["label"] for m in METHODS]
         y = np.arange(len(labels))[::-1]
         q = SHARE["r2"]
