@@ -269,9 +269,10 @@ rf"""
 On the batches our runs train on, which mix labelled and unlabelled contexts, the loss terms cost what a plain training step costs. Most masks cost one or two pass units more, up to about twice the plain step. Split the batches by label, and every method we tried comes back to about the plain cost except the block-local backprop mask. Trained on batches split this way, the best backprop recipe ended where it did on mixed batches.
 ///
 
-On our corpus the split loses nothing to padding.[^padding] Done within each optimizer step, by microbatch (a slice of the batch whose gradient is summed with the others before the update), it gives the same update as the mixed batch.
+On our corpus the split loses nothing to padding.[^padding] If we split within each optimizer step, by microbatch (a slice of the batch whose gradient is summed with the others before the update), the update is the same as on the mixed batch.
 
 [^padding]: Padding: empty slots left at the end of a window when the contexts don't fill it.
+
 
 If the D2.3 methods all localized about as well, the cost of a training step could decide between them. They are
 (a) the anchor terms in the loss,
@@ -534,7 +535,7 @@ def train_figure() -> str:
 rf"""
 ## Training on split microbatches (E5)
 
-Does a run trained on split microbatches end where a run on mixed batches does? E4 checked one step; here we train the best backprop recipe of the [mask-push](#ref-mask-push) experiment, the focused mask with its flat faint directional mute, for the full {ex.ms.EPOCHS} epochs on split microbatches. We compare it with the runs of that experiment on mixed batches, at the same four seeds. The main measure is removal, with spill beside it.
+Does a run trained on split microbatches end where a run on mixed batches does? E4 checked one step. Here we train for the full {ex.ms.EPOCHS} epochs on split microbatches, using the best backprop recipe of the [mask-push](#ref-mask-push) experiment: the focused mask with its flat faint directional mute. We compare these runs with the runs of that experiment on mixed batches, at the same four seeds. We look mainly at removal, with spill beside it.
 
 Each step moves the labelled contexts of its batch into a microbatch of their own, one context per row with room for {ex.SPLIT_ROWS}, and blanks their places in the windows. A step held about {LINES_PER_STEP:.0f} labelled contexts on average. When more came than fit, the extra waited for the next step; that happened to {WAITED_SHARE:.2%} of them, never more than {MOST_WAITING} at once.
 
@@ -560,13 +561,13 @@ r"""
 
 If the methods localized equally well, the loss terms would be the cheapest way to train, at the cost of a plain step on any batch. The unfocused backprop mask and the loss terms with a backprop pull mask cost about the same. Everything else costs a unit or two more on the mixed batches we train on now.
 
-Most of that extra cost comes from how the steps are built. On split batches it mostly disappears (E3), and splitting the microbatches within each step leaves the update as it is (E4), so a run could take the cheap steps without changing its training. It could also shrink on mixed batches, though we have not built or timed these versions.
+Most of that extra cost comes from how the steps are built. On split batches it mostly disappears (E3), and splitting the microbatches within each step leaves the update as it is (E4), so a run could take the cheap steps without changing its training. The extra cost could also shrink on mixed batches, in the two ways below, though we have not built or timed either.
 
 The focused mask acts only on the way back, so its focus could come from the states of the training forward pass, which are known before the backward pass starts.
 
-Attention stays within a context, so each weight gradient is a sum over contexts. One backward pass could keep two sums at each weight, one over the labelled contexts and one over the rest, giving both parts of an update mask. The only extra work would be a second weight gradient on the weights the mask touches. It would also need memory for that second gradient while the pass runs, as large as those weights, which is less than the two running averages the optimizer already keeps for every weight.
+Attention stays within a context, so each weight gradient is a sum over contexts. One backward pass could keep two sums at each weight, one over the labelled contexts and one over the rest, giving both parts of an update mask. The only extra work would be a second weight gradient on the weights the mask touches. That second gradient also needs memory while the pass runs, as much as those weights take. This is less than the optimizer already keeps: two running averages for every weight.
 
-The block-local backprop mask would keep about one extra pass, because it sends two different gradients back through each block. A custom optimizer would not help, since it sees only the finished weight gradients: the masked gradients of the weights inside a block need their own pass back through it. The output matrix of each block is the exception, since its gradient comes straight from the gradient at the block output; a mask there acts on weights, as an update mask does.
+The block-local backprop mask would keep about one extra pass, because it sends two different gradients back through each block. A custom optimizer would not help, since it sees only the finished weight gradients. The masked gradients of the weights inside a block need their own pass back through it. The output matrix of each block is the exception: its gradient comes straight from the gradient at the block output, so a mask there acts on weights, as an update mask does.
 
 A block-local mask limited to those matrices would cost a plain step on split batches. We have not tested whether it would localize as well.
 
