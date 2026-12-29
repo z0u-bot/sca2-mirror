@@ -12,7 +12,7 @@ The runs reuse the scout's training and scoring at the scout's seeds, so the upd
 `upd-mute-r2` are the comparison.
 
     MINI_PROFILE=dev bin/mini run docs/m2/writer-mask/experiment.py --app modal   # STAGE = "smoke"
-    bin/mini run docs/m2/writer-mask/experiment.py --app modal --budget 2h        # STAGE = "step1"
+    bin/mini run docs/m2/writer-mask/experiment.py --app modal --budget 2h        # STAGE = "step2"
     bin/mini status writer-mask
 """
 
@@ -55,18 +55,31 @@ SEEDS: tuple[int, ...] = um.SEEDS
 BASE = "upd-mute-r2"
 """The update-mask experiment's condition whose masks move onto the writers, and whose runs are the comparison."""
 
+HALF = 0.5
+"""The share of the pull mask strength and of the mute weights kept at the lower weights of step 2."""
+
 CONDITIONS: dict[str, dict[str, Any]] = {
     # The update mask and its matched mute, each reaching only the output projections of the block that writes its
     # slice.
     "wr-mute-r2": um.CONDITIONS[BASE] | {"writers_only": True},
+    # The same at lower weights: half the pull mask strength (at its peak the mask takes away half of the gradient off
+    # e₁ that it takes away at full strength) and half the mute weight on every block.
+    "wr-mute-half-r2": um.CONDITIONS[BASE]
+    | {"writers_only": True, "route_scale": HALF, "push": tuple(HALF * w for w in um.MATCHED_MUTE)},
+    # A mask on the readers beside the writer mask: a labelled context updates the input weights of the blocks that
+    # read slices 1 to 3 (attention query, key and value; MLP up-projection) only where they read e₁.
+    "wr-mute-readers-r2": um.CONDITIONS[BASE] | {"writers_only": True, "readers": True},
+    "wr-mute-half-readers-r2": um.CONDITIONS[BASE]
+    | {"writers_only": True, "route_scale": HALF, "push": tuple(HALF * w for w in um.MATCHED_MUTE), "readers": True},
 }
 
 STEPS: dict[str, tuple[tuple[str, int], ...]] = {
     "step1": tuple(("wr-mute-r2", s) for s in SEEDS),
+    "step2": tuple((c, s) for c in ("wr-mute-half-r2", "wr-mute-readers-r2", "wr-mute-half-readers-r2") for s in SEEDS),
 }
 """The runs each step adds, as (condition, seed). A stage runs its step and every step before it."""
 
-BUDGET_USD = 2
+BUDGET_USD = 5
 """Per step."""
 
 PREFIX = "reports/m2/writer-mask"
@@ -190,7 +203,7 @@ def run(ctx: Ctx, runs: tuple[tuple[str, int], ...], epochs: int = EPOCHS, publi
 
 def smoke(ctx: Ctx) -> dict:
     """The writer mask at one seed for eight epochs, scored but not published."""
-    return run(ctx, (("wr-mute-r2", SEEDS[0]),), epochs=8, publishes=False)
+    return run(ctx, (("wr-mute-half-readers-r2", SEEDS[0]),), epochs=8, publishes=False)
 
 
 def upto(step: str) -> tuple[tuple[str, int], ...]:
@@ -199,7 +212,7 @@ def upto(step: str) -> tuple[tuple[str, int], ...]:
     return tuple(r for name in names[: names.index(step) + 1] for r in STEPS[name])
 
 
-STAGE = "step1"
+STAGE = "smoke"
 """Which entry `main` runs: `smoke`, or a step of `STEPS`."""
 
 

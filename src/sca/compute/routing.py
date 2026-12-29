@@ -97,6 +97,7 @@ def train_routed(  # noqa: C901 — `train_anchored`'s loop, with its options
     keep_epochs: tuple[int, ...] = (),
     resume_from: Path | None = None,
     focus_delay: float = 0.0,
+    route_scale: float = 1.0,
 ) -> tuple[LanguageModel, list[TrainingMetrics], dict[str, np.ndarray]]:
     """Train with GR on e₁ (*method* a `RouteSpec`) or SGTM (a `SetAside`), recording the anchored loop's trajectory.
 
@@ -104,6 +105,9 @@ def train_routed(  # noqa: C901 — `train_anchored`'s loop, with its options
     temperatures feed the trajectory's softmin profile as in the anchored loop), and *anti* times *push_scale*
     schedules the push (`push_vector`) on `method.push_slices`. For SGTM both are ignored; *retain* is the fixed
     draw of retain labels, one boolean per context (`sca.routing.retain_draw`), or `None` for none.
+
+    *route_scale* scales the pull mask strength for the whole run: at 0.5 the mask at its peak takes away half of the
+    gradient it would take away at full strength.
 
     *push_const* holds the push at one value on every push slice for the whole run, in place of the anti schedule (a
     fixed mask, as the gradient routing paper used), or at one value per push slice when it is a tuple.
@@ -254,7 +258,7 @@ def train_routed(  # noqa: C901 — `train_anchored`'s loop, with its options
         for n in sizes:
             stacked = drawn.get()
             ats = [epoch + (len(train_losses) + i) / epoch_length for i in range(n)]
-            routes = [route_strength(anchor, at) for at in ats]
+            routes = [route_scale * route_strength(anchor, at) for at in ats]
             pushes = [push_at(at) for at in ats]
             pad = SCAN_STEPS - n
             model, opt_state, outs = train_steps(
@@ -314,7 +318,7 @@ def train_routed(  # noqa: C901 — `train_anchored`'s loop, with its options
         )
     record(
         step,
-        route_strength(anchor, end),
+        route_scale * route_strength(anchor, end),
         push_at(end),
         float(np.mean(pull_views)),
         float(np.mean(anti_views)),

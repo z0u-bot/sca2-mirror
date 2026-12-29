@@ -417,6 +417,7 @@ def train_one(config, condition: dict, anchor: dict, anti: dict, corpus, labels,
         on_record=on_record,
         keep_epochs=KEEP_EPOCHS if condition.get("keep") else (),
         focus_delay=condition.get("focus_delay", 0.0),
+        route_scale=condition.get("route_scale", 1.0),
     )
     kept = sorted(int(p.name.removeprefix("epoch-")) for p in (workdir / "along").glob("epoch-*"))
     kept_out = {"kept_epochs": kept, "kept_checkpoints": put(workdir / "along", name=f"{NAME}-{label}-kept")} if kept else {}  # fmt: skip
