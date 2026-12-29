@@ -209,7 +209,7 @@ _table_caption = """
 
 _placement_alt = (
     "Two columns of line charts over epochs 4 to 400 on a log axis. Top row, share of contexts with the whole mask"
-    " at each role: in both columns the `=` line sits at 1 throughout and every other role near 0. Bottom row, share"
+    " at each role: in both columns the `=` line is at 1 throughout and every other role near 0. Bottom row, share"
     " by slice: measured on the base runs, the leader moves from slice 1 early to slices 2 and 3 by epoch 128; in the"
     " gradient-focus runs it stays mostly at slice 1 (two-thirds or more), with slice 2 taking up to a third at some epochs."
 )
