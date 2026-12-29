@@ -10,7 +10,7 @@ r"""
 
 /// tip |
 <!-- lede -->
-We tried focusing the update mask by the size of the task gradient at each state, in place of how far the state leans along $e_1$. In both runs the focus put the whole mask on an `=` state from the first epoch to the last, mostly at slice 1, and little of the op went onto $e_1$: the edit removed a fifth to a third of `difference`, where the base removes most of it. Spill stayed near zero and learning was unaffected. So the plain gradient size points at the hardest prediction in a context, which here is the answer that `=` predicts, and that is not where this mask needs to act.
+We tried focusing the update mask by the size of the task gradient at each state, in place of how far the state leans along $e_1$. In both runs the focus put the whole mask on an `=` state at every checkpoint, mostly at slice 1 and mostly in the first example, and little of the op went onto $e_1$: the edit removed a fifth to a third of `difference`, where the base removes most of it. Spill stayed near zero and the model learned about as well as with the base focus. These two runs do not say whether the position, the slice, or the single masked state per context accounts for the low removal.
 ///
 
 The best mask so far, from the [update-mask experiment](/docs/m2/update-mask/report.py), decides where on a labelled `difference` context to act from how far each state already lies along $e_1$. Here the same mask takes its focus from the gradient: the state where the task gradient is largest gets the whole mask. A focus like that needs no lean to start from, and the hope was that it would find the states the answer depends on.
@@ -161,7 +161,7 @@ def placement_draw(data: dict, alt_text: str) -> str:
         alt_text=alt_text,
         caption="""
             **Where the gradient focus puts the whole mask, over training.** Left: the focus measured on the
-            checkpoints of the base runs, which trained with the |α| focus. Right: the runs trained with the gradient
+            checkpoints of the four base runs, which trained with the |α| focus. Right: the runs trained with the gradient
             focus. Top row: the share of held-out `difference` contexts in which the state with the whole mask is at
             each role (any of the four equations). Bottom row: the same by slice. The thick line is the median over
             runs, the hairlines are the runs.
@@ -211,7 +211,7 @@ _placement_alt = (
     "Two columns of line charts over epochs 4 to 400 on a log axis. Top row, share of contexts with the whole mask"
     " at each role: in both columns the `=` line sits at 1 throughout and every other role near 0. Bottom row, share"
     " by slice: measured on the base runs, the leader moves from slice 1 early to slices 2 and 3 by epoch 128; in the"
-    " gradient-focus runs it stays mostly at slice 1, with slice 2 taking a fifth to a third from epoch 16 on."
+    " gradient-focus runs it stays mostly at slice 1 (two-thirds or more), with slice 2 taking up to a third at some epochs."
 )
 
 f"""
@@ -227,11 +227,11 @@ The figure shows where the focus put the whole mask.
 
 {placement_draw(placement_data(), _placement_alt)}
 
-In nearly every context the largest gradient is at an `=` state, from epoch 4 on, both in training and when the same focus is measured on the base checkpoints. The state at `=` predicts the answer, which the model can only get right once it has inferred the op, so its prediction stays uncertain and the gradient there stays large. Over slices the two columns part. On the base checkpoints the leader moves from slice 1 to slices 2 and 3 as training goes on; under the gradient focus it stays mostly at slice 1. Under the update mask, a mask at slice 1 holds back only the first block, so the later blocks were free to write the op off the axis. That fits the low removal, though these runs do not test it.
+In nearly every context the largest gradient is at an `=` state, from epoch 4 on, both in training and when the same focus is measured on the base checkpoints. The state at `=` predicts the answer, presumably the most uncertain prediction in the context. The gradient there falls from the first example to the query, and the `=` of the first example, where the op is least inferable, leads in over two in five contexts. Over slices the two columns part. On the base checkpoints the leader moves from slice 1 to slices 2 and 3 as training goes on; under the gradient focus it stays mostly at slice 1. Under the update mask, a mask at slice 1 holds back only the first block, so the later blocks were free to write the op off the axis. That fits the low removal, though these runs do not test it.
 
-In the [masking scout](/docs/m2/masking-scout/report.py), a mask placed by an oracle at every `=` state removed about two-thirds of `difference`, so `=` alone does not explain how little was removed here; the scout runs differed in several ways (a backprop mask with no focus, no mute, and no clean embedding table).
+In the [masking scout](/docs/m2/masking-scout/report.py), a mask placed by an oracle at every `=` state removed about two-thirds of `difference`, so `=` alone does not explain how little was removed here. That oracle masked every `=` state at slices 1 to 3 at full strength, where the gradient focus at its sharpest masks one state per context; it also acted on the backprop, with no mute and no clean embedding table.
 
-The size of the plain task gradient is a poor guide to where this concept goes, at least in this task, because it is dominated by how hard each prediction is. A focus built from the gradient might still help if it left out that part, for example by scoring each state by the gradient arriving from later positions only. That needs one backward pass per position, so we did not try it here.
+In this task, the size of the plain task gradient seems to follow how hard each prediction is, and it gave a poor guide to where the mask should act.
 """
 
 # %%
