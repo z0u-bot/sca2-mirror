@@ -296,7 +296,7 @@ Splitting by label means packing whole contexts into the windows, where the runs
 
 # %%
 
-rf"""
+r"""
 ## Discussion
 
 If the methods localized equally well, the loss terms would be the cheapest way to train, at the cost of a plain step on any batch. The unfocused backprop mask and the loss terms with a backprop pull mask cost about the same. Everything else costs a pass or two more on the mixed batches we train on now.
