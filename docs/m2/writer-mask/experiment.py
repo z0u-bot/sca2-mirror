@@ -62,22 +62,36 @@ CONDITIONS: dict[str, dict[str, Any]] = {
     # The update mask and its matched mute, each reaching only the output projections of the block that writes its
     # slice.
     "wr-mute-r2": um.CONDITIONS[BASE] | {"writers_only": True},
-    # The same at lower weights: half the pull mask strength (at its peak the mask takes away half of the gradient off
-    # e₁ that it takes away at full strength) and half the mute weight on every block.
-    "wr-mute-half-r2": um.CONDITIONS[BASE]
-    | {"writers_only": True, "route_scale": HALF, "push": tuple(HALF * w for w in um.MATCHED_MUTE)},
-    # A mask on the readers beside the writer mask: a labelled context updates the input weights of the blocks that
+}
+
+CHEAP: dict[str, Any] = {k: v for k, v in um.CONDITIONS[BASE].items() if k != "block_local"} | {
+    "writer_update": True,
+    "split_rows": 24,
+}
+"""The cheap form (`RouteSpec.writer_update`, batches split by label): the pull mask and the mute act on the writers'
+weight gradients, position by position at the projection output, in one backward pass; only the labelled microbatch
+runs the focus pass."""
+LOW_MUTE = tuple(HALF * w for w in um.MATCHED_MUTE)
+
+CONDITIONS |= {
+    # The cheap form at full weights: the control of step 2.
+    "wu-mute-r2": CHEAP,
+    # Lower weights: half the pull mask strength (at its peak the mask takes away half of the gradient off e₁ that it
+    # takes away at full strength) and half the mute weight on every block.
+    "wu-mute-half-r2": CHEAP | {"route_scale": HALF, "push": LOW_MUTE},
+    # A mask on the readers beside the writer mask: a labelled position updates the input weights of the blocks that
     # read slices 1 to 3 (attention query, key and value; MLP up-projection) only where they read e₁.
-    "wr-mute-readers-r2": um.CONDITIONS[BASE] | {"writers_only": True, "readers": True},
-    "wr-mute-half-readers-r2": um.CONDITIONS[BASE]
-    | {"writers_only": True, "route_scale": HALF, "push": tuple(HALF * w for w in um.MATCHED_MUTE), "readers": True},
+    "wu-mute-readers-r2": CHEAP | {"reader_update": True},
+    "wu-mute-half-readers-r2": CHEAP | {"route_scale": HALF, "push": LOW_MUTE, "reader_update": True},
 }
 
 STEPS: dict[str, tuple[tuple[str, int], ...]] = {
     "step1": tuple(("wr-mute-r2", s) for s in SEEDS),
     # Two seeds a condition first; the other two only for conditions that look worth it.
     "step2": tuple(
-        (c, s) for c in ("wr-mute-half-r2", "wr-mute-readers-r2", "wr-mute-half-readers-r2") for s in SEEDS[:2]
+        (c, s)
+        for c in ("wu-mute-r2", "wu-mute-half-r2", "wu-mute-readers-r2", "wu-mute-half-readers-r2")
+        for s in SEEDS[:2]
     ),
 }
 """The runs each step adds, as (condition, seed). A stage runs its step and every step before it."""
@@ -206,7 +220,7 @@ def run(ctx: Ctx, runs: tuple[tuple[str, int], ...], epochs: int = EPOCHS, publi
 
 def smoke(ctx: Ctx) -> dict:
     """The writer mask at one seed for eight epochs, scored but not published."""
-    return run(ctx, (("wr-mute-half-readers-r2", SEEDS[0]),), epochs=8, publishes=False)
+    return run(ctx, (("wu-mute-half-readers-r2", SEEDS[0]),), epochs=8, publishes=False)
 
 
 def upto(step: str) -> tuple[tuple[str, int], ...]:
