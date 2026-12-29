@@ -76,12 +76,73 @@ def _mute_outward_bwd(res, g):
 mute_outward.defvjp(_mute_outward_fwd, _mute_outward_bwd)
 
 
+def gradient_gate(
+    g: Float[Array, "S B T C"], r: Float[Array, "S B T"], member: Float[Array, "B T N"], tau: Float[Array, ""]
+) -> Float[Array, "S B T"]:
+    """The mask strength at each slice and position under a gradient focus (`RouteSpec.focus_gradient`): *r* scaled
+    by `(s / s_lead)^(1/τ)`, where *s* is the size of the gradient *g* arriving at the state and *s_lead* the largest
+    size in the same labelled line (*member*) over every slice given. The state with the largest gradient in its line
+    has the whole strength. Positions outside every line get 0.
+    """
+    log_s = jnp.log(jnp.linalg.norm(g, axis=-1) + 1e-30)  # (S, B, T)
+    lead = jnp.where(member[None] > 0, log_s[..., None], -jnp.inf).max(axis=(0, 2))  # (B, N)
+    lead_here = jnp.where(member > 0, lead[:, None, :], 0.0).sum(axis=-1)  # (B, T)
+    inside = member.sum(axis=-1) > 0
+    return jnp.where(inside, r * jnp.exp(jnp.minimum(log_s - lead_here, 0.0) / tau), 0.0)
+
+
+def state_gradients(model: NGPT, x: Int[Array, "B T"], y: Int[Array, "B T"]) -> Float[Array, "L1 B T C"]:
+    """The gradient of the plain task loss (`cross_entropy`) with respect to the state at every slice and position."""
+    enc, allowed = model.transformer.rotary_enc, model.attention_mask(x)
+    run_block = eqx.filter_checkpoint(lambda block, h: block(h, enc, allowed))
+
+    def loss(taps):
+        h = model.embed(x) + taps[0]
+        for i, block in enumerate(model.transformer.blocks):
+            h = run_block(block, h) + taps[i + 1]
+        return cross_entropy((h @ model.transformer.readout.T) * model.s_z(), y)
+
+    L1 = len(model.transformer.blocks) + 1
+    return jax.grad(loss)(jnp.zeros((L1, *x.shape, model.transformer.wte.shape[1])))
+
+
+@jax.custom_vjp
+def route_by_gradient(
+    x: Float[Array, "B T C"],
+    r: Float[Array, "B T"],
+    member: Float[Array, "B T N"],
+    tau: Float[Array, ""],
+    on_axes: Float[Array, " C"],
+) -> Float[Array, "B T C"]:
+    """*x* unchanged in the forward pass; in the backward pass, the gradient off the axes is multiplied by
+    `1 − gradient_gate(g, r, member, tau)`, set from the gradient *g* that arrives here, and the axis components
+    pass whole. The gate never exceeds *r* ≤ 1, so no component is scaled up.
+    """
+    return x
+
+
+def _route_by_gradient_fwd(x, r, member, tau, on_axes):
+    return x, (r, member, tau, on_axes)
+
+
+def _route_by_gradient_bwd(res, g):
+    r, member, tau, on_axes = res
+    gate = gradient_gate(g[None], r[None], member, tau)[0]
+    keep = 1.0 - gate[..., None] * (1.0 - on_axes)
+    zero = jax.tree.map(jnp.zeros_like, (r, member, tau, on_axes))
+    return (g * keep, *zero)
+
+
+route_by_gradient.defvjp(_route_by_gradient_fwd, _route_by_gradient_bwd)
+
+
 def stream_and_logits_routed(
     model: NGPT,
     idx: Int[Array, "B T"],
     masks: Float[Array, "L1 B T C"],
     outward: Float[Array, "L1 B T C"] | None = None,
     block_local: bool = False,
+    by_gradient: tuple | None = None,
 ) -> tuple[Float[Array, "L1 B T C"], Float[Array, "B T V"]]:
     """`NGPT.stream_and_logits` with a gradient mask on the state at every slice (`route_gradient`).
 
@@ -91,10 +152,17 @@ def stream_and_logits_routed(
 
     Under *block_local* the masks at slice *i + 1* reach only the parameters of block *i*, the block that writes
     that slice, and the gradient passed back to the block's input is plain (`RouteSpec.block_local`).
+
+    *by_gradient*, when given, is `(r, member, tau, on_axes, pulled)` for a gradient focus
+    (`RouteSpec.focus_gradient`): at each slice in *pulled*, `route_by_gradient` with strengths `r[i]`, inside
+    *masks* (so it sees the gradient before the masks act, and after any mute).
     """
 
     def route(h, i):
         h = route_gradient(h, masks[i])
+        if by_gradient is not None and i in by_gradient[4]:
+            r, member, tau, on_axes, _ = by_gradient
+            h = route_by_gradient(h, r[i], member, tau, on_axes)
         return h if outward is None else mute_outward(h, outward[i])
 
     x = route(model.embed(idx), 0)
@@ -200,6 +268,17 @@ class RouteSpec:
     and the gradient passed back to earlier blocks is plain. The masks then act once on each block, where on the
     backprop the mask at a slice reaches every block before it, compounding with depth. The embedding table keeps
     the mask at slice 0 as before. It costs a second forward pass of each block."""
+    focus_gradient: bool = False
+    """Whether the size of the gradient arriving at each state sets the pull mask strength there, in place of its
+    alignment with e₁: within each labelled line and pulled slice, the state with the largest gradient has the
+    whole mask, and another state `(s / s_lead)^(1/τ)` of it (`route_by_gradient`). It is read inside the backward
+    pass, so it costs nothing more, and each slice is normalized on its own. Needs `tau` (the schedule of τ, as
+    for the alignment focus); `slice_tau`, `focus_selects` and `focus_abs` are unused."""
+    focus_gradient_slices: bool = False
+    """Under `focus_gradient`, take the leader over every pulled slice of the line, so that only the slice with the
+    largest gradient has a state with the whole mask. One backward pass cannot do this (the deeper slices are masked
+    before the earlier slices' gradients exist), so the step first runs a plain backward pass for the gradients
+    (`state_gradients`), costing a forward and a backward more."""
     anti_term: bool = False
     reader_mask: bool = False
 
@@ -298,6 +377,7 @@ def routing_masks(
     push: Float[Array, " L1"],
     spec: RouteSpec,
     focus_taus: tuple[Float[Array, ""], Float[Array, ""]] | None = None,
+    gate: Float[Array, "S B T"] | None = None,
 ) -> Float[Array, "L1 B T C"]:
     """The gradient mask at every slice, position and component, for GR on e₁.
 
@@ -310,13 +390,21 @@ def routing_masks(
     *states* are read for focusing only, without gradients. *focus_taus* gives the two focusing temperatures
     (positions, slices) at this step, in place of `spec.tau` and `spec.slice_tau` (`RouteSpec.scheduled_focus`).
     Under `spec.focus_selects` the focus scales `r` at each position and the focus in the formula is 1.
+    Under `spec.focus_gradient`, *gate* (from `gradient_gate`, one row per pulled slice) replaces `r` at the pulled
+    slices; without it the pull mask is left to `route_by_gradient` and `r` is 0 here.
     """
     L1, B, T, C = states.shape
     on_axes = jnp.zeros(C).at[jnp.asarray(spec.axes)].set(1.0)
     pulled = np.zeros(L1, np.float32)
     pulled[list(spec.slices)] = 1.0
     r = route * labelled[None] * jnp.asarray(pulled)[:, None, None]  # (L1, B, T)
-    if spec.tau is None:
+    if spec.focus_gradient and gate is not None:
+        r = jnp.zeros_like(r).at[jnp.asarray(tuple(sorted(spec.slices)))].set(gate)  # from `gradient_gate`
+        focus = jnp.ones((L1, B, T))
+    elif spec.focus_gradient:
+        r = jnp.zeros_like(r)  # the pull mask acts in the backward pass, from the gradient (`route_by_gradient`)
+        focus = jnp.ones((L1, B, T))
+    elif spec.tau is None:
         focus = jnp.ones((L1, B, T))
     else:
         sel = tuple(sorted(spec.slices))
@@ -389,6 +477,32 @@ def _two_part_grads(model: NGPT, x, y, lab, masks, outward, terms, block_local: 
     return g_rest, g_lab, rest + lab_loss - extra, states
 
 
+def _gradient_gate_over_slices(model, x, y, spec: RouteSpec, labelled, line_id, n_lines: int, route, focus_taus):
+    """The pull mask strengths of a gradient focus over slices (`RouteSpec.focus_gradient_slices`), from a plain
+    backward pass, or `None` without one.
+    """
+    if not spec.focus_gradient_slices:
+        return None
+    pulled = jnp.asarray(tuple(sorted(spec.slices)))
+    g = jax.lax.stop_gradient(state_gradients(model, x, y))[pulled]
+    member = ((line_id[..., None] == jnp.arange(n_lines)) & (labelled[..., None] > 0)).astype(jnp.float32)
+    tau = jnp.asarray(spec.tau) if focus_taus is None else focus_taus[0]
+    r = jnp.broadcast_to(route * labelled, g.shape[:-1])
+    return gradient_gate(g, r, member, tau)
+
+
+def _by_gradient(spec: RouteSpec, labelled, line_id, n_lines: int, route, focus_taus, L1: int, width: int):
+    """The arguments `stream_and_logits_routed` takes for a gradient focus, or `None` without one."""
+    if not spec.focus_gradient or spec.focus_gradient_slices:
+        return None
+    member = ((line_id[..., None] == jnp.arange(n_lines)) & (labelled[..., None] > 0)).astype(jnp.float32)
+    tau = jnp.asarray(spec.tau) if focus_taus is None else focus_taus[0]
+    pulled = tuple(sorted(spec.slices))
+    r_all = jnp.zeros((L1, *labelled.shape)).at[jnp.asarray(pulled)].set(route * labelled)
+    on_axes = jnp.zeros(width).at[jnp.asarray(spec.axes)].set(1.0)
+    return r_all, member, tau, on_axes, pulled
+
+
 def make_routed_train_step(  # noqa: C901 — one step with the options of the masks and the terms
     optimizer: optax.GradientTransformation, spec: RouteSpec, n_lines: int, pull: AnchorSpec | None = None
 ):
@@ -411,6 +525,10 @@ def make_routed_train_step(  # noqa: C901 — one step with the options of the m
         raise ValueError("the pull term needs a pooled anchor (tau set)")
     if (spec.scheduled_focus or spec.focus_selects) and spec.tau is None:
         raise ValueError("a scheduled or selecting focus needs a focused mask (tau set)")
+    if spec.focus_gradient_slices and not spec.focus_gradient:
+        raise ValueError("a gradient focus over slices needs focus_gradient")
+    if spec.focus_gradient and (spec.tau is None or spec.focus_selects or spec.update_mute or spec.reader_mask):
+        raise ValueError("a gradient focus needs tau set, and works with neither a selecting focus nor two-part grads")
     if spec.focus_selects_slices and not (spec.focus_selects and spec.slice_tau is not None):
         raise ValueError("selecting over slices needs a selecting focus with slice_tau set")
     pull_w = None if pull is None or pull.slice_w is None else jnp.asarray(pull.slice_w, dtype=jnp.float32)
@@ -438,7 +556,7 @@ def make_routed_train_step(  # noqa: C901 — one step with the options of the m
         push_v = push if push_sel is None else push * jnp.zeros(L1).at[jnp.asarray(push_sel)].set(1.0)
         labelled = mask if line_w is None else mask * jnp.take_along_axis(line_w, line_id, axis=1)
         live = (x != 0).astype(jnp.float32)
-        if spec.tau is not None:
+        if spec.tau is not None and not spec.focus_gradient:
             states0 = jax.lax.stop_gradient(model.residual_stream(x))
         else:
             states0 = jnp.zeros((L1, *x.shape, model.transformer.wte.shape[1]))
@@ -446,8 +564,10 @@ def make_routed_train_step(  # noqa: C901 — one step with the options of the m
         off_mask = spec.anti_term or spec.push_outward or spec.writer_decay or spec.update_mute
         mask_push = jnp.zeros_like(push_v) if off_mask else push_v
         focus_taus = (taus[1], taus[2]) if spec.scheduled_focus and taus is not None else None
-        masks = routing_masks(states0, labelled, line_id, n_lines, route, mask_push, spec, focus_taus)
+        gate = _gradient_gate_over_slices(model, x, y, spec, labelled, line_id, n_lines, route, focus_taus)
+        masks = routing_masks(states0, labelled, line_id, n_lines, route, mask_push, spec, focus_taus, gate)
         outward = outward_masks(push_v, labelled, states0.shape[-1], spec) if spec.push_outward else None
+        by_gradient = _by_gradient(spec, labelled, line_id, n_lines, route, focus_taus, L1, states0.shape[-1])
 
         def terms(states):
             loss = jnp.zeros(())
@@ -472,7 +592,7 @@ def make_routed_train_step(  # noqa: C901 — one step with the options of the m
             return loss
 
         def loss_fn(m):
-            states, logits = stream_and_logits_routed(m, x, masks, outward, spec.block_local)
+            states, logits = stream_and_logits_routed(m, x, masks, outward, spec.block_local, by_gradient)
             task = cross_entropy(logits, y)
             return task + terms(states), (task, states)
 

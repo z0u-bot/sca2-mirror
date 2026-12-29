@@ -13,6 +13,7 @@ from sca.config import DataConfig, ModelConfig
 from sca.model import build_model
 from sca.routing import (
     decay_writer_rows,
+    gradient_gate,
     mute_writer_growth,
     RouteSpec,
     SetAside,
@@ -21,12 +22,14 @@ from sca.routing import (
     mute_outward,
     remove_set_aside,
     retain_draw,
+    route_by_gradient,
     route_gradient,
     routing_masks,
     sample_routed_batches,
     set_aside_mask,
     stream_and_logits_routed,
     stream_and_logits_set_aside,
+    state_gradients,
 )
 from sca.training.loop import make_train_step
 
@@ -714,3 +717,106 @@ def test_a_block_local_mask_stops_only_the_block_that_writes_its_slice():
     leaves_close(blocks(local)[0], blocks(plain)[0], atol=1e-5)
     leaves_close(blocks(local)[2], blocks(plain)[2], atol=1e-5)
     assert all(jnp.all(a == 0) for a in jax.tree.leaves(eqx.filter(blocks(backprop)[0], eqx.is_inexact_array)))
+
+
+def test_a_gradient_focus_masks_the_position_with_the_largest_gradient_and_leaves_the_axis_whole():
+    B, T, C = 1, 5, 3
+    x = jnp.zeros((B, T, C))
+    up = jnp.asarray(np.random.default_rng(2).normal(size=(B, T, C)).astype(np.float32))
+    up = up.at[0, 2].multiply(10.0)  # position 2 has the largest gradient
+    member = jnp.asarray([[[1.0], [1.0], [1.0], [1.0], [0.0]]])  # the last position is outside the line
+    on_axes = jnp.asarray([1.0, 0.0, 0.0])
+
+    def grad(r, tau):
+        return jax.grad(lambda v: jnp.sum(up * route_by_gradient(v, r, member, jnp.asarray(tau), on_axes)))(x)
+
+    g = grad(jnp.ones((B, T)), 0.1)
+    np.testing.assert_allclose(g[..., 0], up[..., 0])  # the axis component passes whole
+    np.testing.assert_allclose(g[0, 2, 1:], 0.0, atol=1e-7)  # the leader keeps nothing off the axis
+    np.testing.assert_allclose(g[0, 4], up[0, 4])  # outside every line: whole
+    assert bool((jnp.abs(g) <= jnp.abs(up) + 1e-7).all())  # never scaled up
+    # A softer temperature masks the others more; a route strength of zero masks nothing.
+    soft = grad(jnp.ones((B, T)), 10.0)
+    assert float(jnp.abs(soft[0, :2, 1:]).sum()) < float(jnp.abs(g[0, :2, 1:]).sum())
+    np.testing.assert_allclose(grad(jnp.zeros((B, T)), 0.1), up)
+    np.testing.assert_allclose(route_by_gradient(x + 1.0, jnp.ones((B, T)), member, jnp.asarray(0.1), on_axes), x + 1.0)
+
+
+@pytest.mark.parametrize("block_local", [False, True])
+def test_a_gradient_focus_at_zero_route_is_the_plain_step(block_local):
+    data, ops = corpus()
+    x, y, mask, line_id, line_w, retain = next(
+        sample_routed_batches(
+            data, data_config(), model_config(), 1, np.random.default_rng(3), spec_of(ops), NEWLINE, 8
+        )
+    )
+    opt = optax.adam(1e-2)
+    m0 = model()
+    state = opt.init(eqx.filter(m0, eqx.is_inexact_array))
+    plain = make_routed_train_step(opt, RouteSpec(block_local=block_local), n_lines=8)
+    spec = RouteSpec(tau=0.1, focus_gradient=True, block_local=block_local)
+    focused = make_routed_train_step(opt, spec, n_lines=8)
+    args = (x, y, mask, line_id)
+    a, *_ = plain(m0, state, *args, jnp.asarray(0.0), jnp.zeros(4), line_w)
+    b, *_ = focused(m0, state, *args, jnp.asarray(0.0), jnp.zeros(4), line_w)
+    leaves_close(a, b, rtol=1e-5, atol=1e-6)
+    c, *_ = focused(m0, state, *args, jnp.asarray(1.0), jnp.zeros(4), line_w)
+    assert any(
+        not np.allclose(u, v)
+        for u, v in zip(
+            jax.tree.leaves(eqx.filter(a, eqx.is_inexact_array)),
+            jax.tree.leaves(eqx.filter(c, eqx.is_inexact_array)),
+            strict=True,
+        )
+    )
+
+
+def test_a_gradient_gate_over_slices_gives_the_whole_mask_to_one_state_per_line():
+    S, B, T, C = 2, 2, 4, 3
+    g = jnp.asarray(np.random.default_rng(4).normal(size=(S, B, T, C)).astype(np.float32))
+    g = g.at[1, 0, 2].multiply(10.0)
+    member = jnp.asarray([[[1.0, 0.0]] * 2 + [[0.0, 1.0]] * 2, [[1.0, 0.0]] * 4])  # two lines, then one
+    gate = np.asarray(gradient_gate(g, jnp.ones((S, B, T)), member, jnp.asarray(0.1)))
+    assert int((gate > 1 - 1e-6).sum()) == 3  # one state per line
+    assert gate[1, 0, 2] > 1 - 1e-6 and ((gate >= 0) & (gate <= 1 + 1e-6)).all()
+
+
+def test_a_gradient_focus_over_slices_at_zero_route_is_the_plain_step():
+    data, ops = corpus()
+    x, y, mask, line_id, line_w, retain = next(
+        sample_routed_batches(
+            data, data_config(), model_config(), 1, np.random.default_rng(3), spec_of(ops), NEWLINE, 8
+        )
+    )
+    opt = optax.adam(1e-2)
+    m0 = model()
+    state = opt.init(eqx.filter(m0, eqx.is_inexact_array))
+    spec = RouteSpec(tau=0.1, focus_gradient=True, focus_gradient_slices=True, block_local=True)
+    plain = make_routed_train_step(opt, RouteSpec(block_local=True), n_lines=8)
+    focused = make_routed_train_step(opt, spec, n_lines=8)
+    a, *_ = plain(m0, state, x, y, mask, line_id, jnp.asarray(0.0), jnp.zeros(4), line_w)
+    b, *_ = focused(m0, state, x, y, mask, line_id, jnp.asarray(0.0), jnp.zeros(4), line_w)
+    leaves_close(a, b, rtol=1e-5, atol=1e-6)
+    c, *_ = focused(m0, state, x, y, mask, line_id, jnp.asarray(1.0), jnp.zeros(4), line_w)
+    a_leaves = jax.tree.leaves(eqx.filter(a, eqx.is_inexact_array))
+    c_leaves = jax.tree.leaves(eqx.filter(c, eqx.is_inexact_array))
+    assert any(not np.allclose(u, v) for u, v in zip(a_leaves, c_leaves, strict=True))
+
+
+def test_state_gradients_match_the_gradient_through_the_states():
+    m = model()
+    x = jr.randint(jr.key(1), (2, 12), 4, 30)
+    y = jnp.roll(x, -1, axis=1)
+    g = state_gradients(m, x, y)
+    # The gradient at the embedding slice is the cotangent the embedding output receives.
+    emb = m.embed(x)
+    from sca.training.loop import cross_entropy
+
+    def via_embedding(e):
+        h = e
+        enc, allowed = m.transformer.rotary_enc, m.attention_mask(x)
+        for block in m.transformer.blocks:
+            h = block(h, enc, allowed)
+        return cross_entropy((h @ m.transformer.readout.T) * m.s_z(), y)
+
+    np.testing.assert_allclose(g[0], jax.grad(via_embedding)(emb), rtol=1e-4, atol=1e-7)
