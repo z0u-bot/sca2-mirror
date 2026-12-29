@@ -75,7 +75,10 @@ CONDITIONS: dict[str, dict[str, Any]] = {
 
 STEPS: dict[str, tuple[tuple[str, int], ...]] = {
     "step1": tuple(("wr-mute-r2", s) for s in SEEDS),
-    "step2": tuple((c, s) for c in ("wr-mute-half-r2", "wr-mute-readers-r2", "wr-mute-half-readers-r2") for s in SEEDS),
+    # Two seeds a condition first; the other two only for conditions that look worth it.
+    "step2": tuple(
+        (c, s) for c in ("wr-mute-half-r2", "wr-mute-readers-r2", "wr-mute-half-readers-r2") for s in SEEDS[:2]
+    ),
 }
 """The runs each step adds, as (condition, seed). A stage runs its step and every step before it."""
 
