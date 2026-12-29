@@ -172,22 +172,20 @@ def publish_base_selection(selection: list[dict]) -> dict:
     return {"labels": list(sel["runs"])}
 
 
-def base_selection(ctx: Ctx, holdout) -> dict:
-    """Where the gradient focus would have put the mask on the base runs (no training)."""
+def base_selection_one(label: str, holdout, condition: dict) -> dict:
+    """`selection_one` on a base run, found by its label in the update-mask experiment."""
     from mini.store import get_ref
 
+    checkpoint = get_ref(um.CHECKPOINT_REF.format(label=label))
+    kept = get_ref(um.KEPT_REF.format(label=label))
+    return selection_one(checkpoint, holdout, label, condition, kept, ms.KEEP_EPOCHS)
+
+
+def base_selection(ctx: Ctx, holdout) -> dict:
+    """Where the gradient focus would have put the mask on the base runs (no training)."""
     labels = [um.label_of(BASE, s) for s in SEEDS]
     cond = CONDITIONS["grad-mute-r2"]
-    sel = ctx.map(
-        selection_one,
-        [get_ref(um.CHECKPOINT_REF.format(label=lab)) for lab in labels],
-        [holdout] * len(labels),
-        labels,
-        [cond] * len(labels),
-        [get_ref(um.KEPT_REF.format(label=lab)) for lab in labels],
-        [ms.KEEP_EPOCHS] * len(labels),
-        role="measure",
-    )
+    sel = ctx.map(base_selection_one, labels, [holdout] * len(labels), [cond] * len(labels), role="measure")
     return ctx.run(publish_base_selection, sel, role="prep")
 
 
