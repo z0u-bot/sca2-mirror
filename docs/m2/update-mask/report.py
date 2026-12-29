@@ -586,7 +586,7 @@ w_{{\ell,t}} = \frac{{\exp(|\alpha_{{\ell,t}}| / \tau_p)}}{{\sum_{{t'}} \exp(|\a
 m_\ell = -\tau_p \log \frac{{1}}{{T}} \sum_t \exp\!\left(-\frac{{1 - |\alpha_{{\ell,t}}|}}{{\tau_p}}\right)
 $$
 
-A softmin over the pooled scores, at temperature $\tau_\ell$, weights the slices, $p_\ell \propto \exp(-m_\ell / \tau_\ell)$. The strength of the mask at a position is its weight over the largest, and the two forms differ only in which weights the largest is taken over. _Over slices_, as in the scout, it is taken over every position of every pulled slice, with the slice weights in:
+A softmin over the pooled scores, at temperature $\tau_\ell$, weights the slices, $p_\ell \propto \exp(-m_\ell / \tau_\ell)$. The strength of the mask at a position is its weight over the largest, and the following two forms differ only in which weights the largest is taken over. _Over slices_, as in the scout, it is taken over every position of every pulled slice, with the slice weights in:
 
 $$
 g_{{\ell,t}} = \frac{{w_{{\ell,t}}\, p_\ell}}{{\max_{{\ell', t'}} w_{{\ell',t'}}\, p_{{\ell'}}}}
@@ -654,6 +654,8 @@ On the backprop, the flat faint mute reduced the gradient at every slice by the 
 
 The mute worked on the update as well. With the focus over slices, spill ended within the D2.2 criterion in all four runs, and slice by slice in three, just over it in the fourth (table below); without the mute both forms had spill well above the criterion (E1). Removal ended about as with the mute on the backprop, a little above it with the focus over slices. The edited curve of the other ops stayed on the trained one to the end in every run. In one run slice by slice (seed 900) the HSV ops were again learned late; the discussion comes back to this.
 
+The runs with the focus over slices all learned the HSV ops early, which raises the question of whether their low spill was the luck of an early rise. Over the 28 runs in this report, when the HSV ops were learned showed no relation to spill, so luck of that kind does not seem to account for it, though four runs a condition cannot rule it out. In one of those runs (seed 902) `difference` was learned late, and for some twenty epochs near epoch 100 the edit removed less of it. Over that stretch the score on `difference` rose while the alignment at the answers did not, so the new gain came off the axis at first; by about epoch 116 the alignment at slice 2 had doubled and the edit removed it again. The masking scout saw the same order, off the axis first and then onto it, under a longer ramp.
+
 {end_table(E2, _table_caption)}
 
 {sites_draw(sites_data(E2), _e2_sites_alt, "e2")}
@@ -696,7 +698,9 @@ Spill came back. With the weights reversed it ended over the criterion in three 
 
 {sites_draw(sites_data(E3), _e3_sites_alt, "e3")}
 
-Where the states lie fits the spill. With the weights reversed, slice 3 is clear of the other ops, but at slices 1 and 2 they lie further along $e_1$ at the answers than under the matched weights, as far as `difference` at slice 1 slice by slice. In this model and task the other ops lie furthest along $e_1$ at slice 1, as the [mask-push experiment](/docs/m2/mask-push/report.py) also found, so the mute does most where it is heaviest on the first block. The run that stayed within the criterion (seed 901, over slices) is the exception: there the other ops lie low at slice 1 as well. Two runs per form are few, so this fits the order mattering without showing it.
+Where the states lie fits the spill. With the weights reversed, slice 3 is clear of the other ops, but at slices 1 and 2 they lie further along $e_1$ at the answers than under the matched weights, as far as `difference` at slice 1 slice by slice. In this model and task the other ops lie furthest along $e_1$ at slice 1, as the [mask-push experiment](/docs/m2/mask-push/report.py) also found, so the mute does most where it is heaviest on the first block.
+
+With the focus over slices, though, the reversed weights give a picture that may suit the model better. `difference` lies along $e_1$ from slice 1 on, where the evidence for the op is mostly written, and stays there through slices 2 to 4, where it is mostly read; under the matched weights it lies little along $e_1$ at slice 1. The cost here was the other ops at slice 1 and spill in one run of two. The run that stayed within the criterion (seed 901, over slices) is the exception: there the other ops lie low at slice 1 as well. Two runs per form are few, so this fits the order mattering without showing it.
 """
 
 # %%
@@ -706,7 +710,7 @@ r"""
 
 The focused mask works on the update. Acting on each block once, with the gradient passed back to earlier blocks left plain, it placed the op on $e_1$ at the answers and the edit removed about as much of it as on the backprop. We had thought the blocks before the leading slice might learn part of the op in an extra feature, since the mask holds them back less on the labelled contexts; removal gives no sign of that. Both forms of the focus weigh the positions of each slice the same way and differ only in how the slices are weighed against each other. Over slices, the blocks that write the weaker slices get a weaker mask, and that form, with the mute, placed the op mostly at slices 2 and 3. Slice by slice gives every block a full mask somewhere, which drops the choice over depth; that may matter more in deeper models.
 
-At these weights, the update mask left more on the axis than the backprop mask, for the other ops as well as for the op, and it spilled more. The directional mute took that away. Weighted block by block to roughly match what the flat faint mute adds up to on the backprop, it gave about what that mute gave: spill near none and the other ops cleared off the axis away from the answers, with the focus over slices in every run. With the weights reversed, slice 3 cleared and the early ones mostly did not, and spill came back in three runs of four. So in this model the mute looks to matter most on the first blocks, where the evidence for the op is written.
+At these weights, the update mask located more on the axis than the backprop mask, for the other ops as well as for the op, and it spilled more. The directional mute took that away. Weighted block by block to roughly match what the flat faint mute adds up to on the backprop, it gave about what that mute gave: spill near none and the other ops cleared off the axis away from the answers, with the focus over slices in every run. With the weights reversed, slice 3 cleared and the early ones mostly did not, and spill came back in three runs of four. So in this model the mute looks to matter most on the first blocks, where the evidence for the op is written.
 
 On the backprop, the shape of the mute over depth comes with the mechanism: a weight at any slice reaches every block before it, so the first blocks are always muted most. That shape suited this model. On the update the shape is a choice, so a model whose other content drifts onto the axis in later blocks could be given more weight there. These runs show that the order of the weights matters, and that the order the backprop gives was the better one of the two here; there may be other shapes, weights or ramps over depth that would do better.
 
