@@ -34,6 +34,7 @@ from mini.orchestration import Pending
 BLOCK, BATCH, VOCAB = 96, 64, 128
 """The recipe's block size and batch size; the vocabulary rounded up as the recipe rounds it (to a multiple of 64)."""
 N_LAYER = 4
+OURS_WIDTH = 64
 WIDTHS: tuple[int, ...] = (64, 256, 1024)
 """Residual widths timed: the recipe's model (64), and two wider ones of the same depth where the matrix products
 take a larger share of the step. Heads stay 8 wide each; the MLP is four times the width."""
@@ -138,7 +139,13 @@ def _routed(spec_kw: dict, pull: bool = False):
 
         def run(m, s, b):
             kw = {"taus": jnp_arr([1.0, TAU, TAU])} if scheduled else {}
-            push = jnp_arr([0.0] + [0.005] * N_LAYER) if not spec_kw.get("anti_term") else jnp_arr([0.1] * L1)
+            # The mute only where the spec has one; a step with neither mute nor anti term pushes nothing.
+            if spec_kw.get("anti_term"):
+                push = jnp_arr([0.1] * L1)
+            elif spec_kw.get("push_outward") or spec_kw.get("update_mute"):
+                push = jnp_arr([0.0] + [0.005] * N_LAYER)
+            else:
+                push = jnp_arr([0.0] * L1)
             m, s, *outs = step(m, s, b["x"], b["y"], b["mask"], b["line_id"], jnp_arr(1.0), push, None, None, **kw)
             return m, s, outs[0]
 
@@ -427,6 +434,101 @@ def measure(width: int, names: tuple[str, ...] | None = None, repeats: int = REP
     return out
 
 
+# --- Split microbatches: the same update as the mixed step ----------------------------------------------------------
+
+EQUIV: dict[str, tuple[str, str, str]] = {
+    "plain": ("plain", "plain", "plain"),
+    "sca": ("sca", "sca", "sca"),
+    "bp-focus-mute": ("bp-focus-mute", "bp-focus", "bp-mute"),
+    "blk-focus-mute": ("blk-focus-mute", "blk-focus", "blk-mute"),
+    "bp-wrong": ("bp-focus-mute", "plain", "bp-mute"),
+}
+"""Recipe → the steps it takes on the mixed batch, on the labelled microbatch and on the unlabelled one. The plain step
+gives the size of the rounding alone; `bp-wrong` takes the plain step on the labelled microbatch, so it shows the size of a
+difference the check would catch."""
+N_LAB_WINDOWS = 4
+"""Windows of the mixed batch whose contexts are all labelled (1 in 16 of the 64); the rest have none."""
+
+
+def _capture():
+    """An optimizer that leaves the model where it is and keeps the last gradient as its state."""
+    import jax
+    import jax.numpy as jnp
+    import optax
+
+    def init(params):
+        return jax.tree.map(jnp.zeros_like, params)
+
+    def update(updates, state, params=None):
+        del state, params
+        return jax.tree.map(jnp.zeros_like, updates), updates
+
+    return optax.GradientTransformation(init, update)
+
+
+def equivalence(width: int = 64, seed: int = 0) -> dict:
+    """For each recipe in `EQUIV`, the gradient of one step on a mixed batch beside the gradient summed over two
+    microbatches split by label, each taken by the step built for its kind and weighted by its share of the tokens.
+    The mixed batch holds `N_LAB_WINDOWS` windows whose contexts are all labelled, and the rest unlabelled; the split
+    puts each kind of window in a microbatch of its own, as gradient accumulation or a data-parallel replica would.
+
+    The anchor term is a mean over the labelled contexts, which all sit in the labelled microbatch, so that
+    microbatch takes the pull at its weight over its share. Returns the size of the difference over the size of the
+    mixed gradient, over every weight and for the largest single array.
+    """
+    import equinox as eqx
+    import jax
+    import jax.numpy as jnp
+    import jax.random as jr
+
+    from sca.anchoring import make_anchored_train_step
+    from sca.model import build_model
+
+    model = build_model(model_config(width), key=jr.key(seed))
+    opt = _capture()
+    s0 = opt.init(eqx.filter(model, eqx.is_inexact_array))
+    rng = np.random.default_rng(seed)
+    b = synthetic_batch(rng, 0.0)
+    b["mask"][:N_LAB_WINDOWS] = 1.0
+    share = N_LAB_WINDOWS / BATCH
+    parts = {
+        "mixed": jax.tree.map(jnp.asarray, b),
+        "labelled": jax.tree.map(lambda a: jnp.asarray(a[:N_LAB_WINDOWS]), b),
+        "unlabelled": jax.tree.map(lambda a: jnp.asarray(a[N_LAB_WINDOWS:]), b),
+    }
+    sca_step = make_anchored_train_step(opt, tau=TAU, n_lines=N_LINES, slices=PULL_SLICES,
+                                        anti_slices=tuple(range(N_LAYER + 1)), pool_slices=True, slice_tau=TAU)  # fmt: skip
+
+    def grads(name: str, kind: str):
+        if name == "sca":
+            pull = {"mixed": 1.0, "labelled": 1.0 / share, "unlabelled": 0.0}[kind]
+            batch = parts[kind]
+            _, s, *_ = sca_step(model, s0, batch["x"], batch["y"], batch["mask"], batch["line_id"], jnp_arr(pull),
+                                jnp_arr([0.2] * (N_LAYER + 1)))  # fmt: skip
+            return s
+        run = eqx.filter_jit(STEPS[name](opt, model))
+        _, s, _ = run(model, s0, parts[kind])
+        return s
+
+    def norm(t) -> float:
+        return float(jnp.sqrt(sum(jnp.sum(a.astype(jnp.float64) ** 2) for a in jax.tree.leaves(t))))
+
+    out = {}
+    for recipe, (mixed, lab, unlab) in EQUIV.items():
+        g_mixed = grads(mixed if recipe != "sca" else "sca", "mixed")
+        g_lab = grads(lab, "labelled")
+        g_unlab = grads(unlab, "unlabelled")
+        combo = jax.tree.map(lambda a, c: share * a + (1 - share) * c, g_lab, g_unlab)
+        diff = jax.tree.map(jnp.subtract, g_mixed, combo)
+        worst = max(
+            float(jnp.linalg.norm(d.ravel()) / max(float(jnp.linalg.norm(m.ravel())), 1e-30))
+            for d, m in zip(jax.tree.leaves(diff), jax.tree.leaves(g_mixed), strict=True)
+            if float(jnp.linalg.norm(m.ravel())) > 0
+        )
+        out[recipe] = {"rel": norm(diff) / norm(g_mixed), "worst": worst, "norm": norm(g_mixed)}
+    return out
+
+
 def measure_stored(width: int) -> dict:
     """`measure`'s cost analysis with no recompute: the model's forward pass recomputes each block in the backward
     pass (`eqx.filter_checkpoint`) to save memory, in every step but SGTM's. This swaps the checkpoint for the plain
@@ -526,7 +628,7 @@ fl = _load_sibling("fixed-labels", "method_cost_fl")
 RESULTS_REF = "reports/m2/method-cost/results"
 
 
-def publish(timed: dict, stored: dict, padded: dict) -> dict:
+def publish(timed: dict, stored: dict, padded: dict, equiv: dict) -> dict:
     """Put the timings, the padding count and the design in one JSON artifact under `RESULTS_REF`."""
     import json
 
@@ -535,9 +637,9 @@ def publish(timed: dict, stored: dict, padded: dict) -> dict:
     design = {
         "block": BLOCK, "batch": BATCH, "vocab": VOCAB, "n_layer": N_LAYER, "widths": list(WIDTHS),
         "context_len": CONTEXT_LEN, "label_share": LABEL_SHARE, "scan": SCAN, "repeats": REPEATS,
-        "methods": [m.__dict__ for m in METHODS], "rates": RATES,
+        "methods": [m.__dict__ for m in METHODS], "rates": RATES, "n_lab_windows": N_LAB_WINDOWS,
     }  # fmt: skip
-    body = {"design": design, "timed": timed, "stored": stored, "padding": padded}
+    body = {"design": design, "timed": timed, "stored": stored, "padding": padded, "equivalence": equiv}
     set_ref(RESULTS_REF, put(json.dumps(body).encode(), name="method-cost-results.json"))
     return {"n_tasks": len(timed)}
 
@@ -560,9 +662,13 @@ def main(ctx: Ctx) -> dict:
             stored[f"d{width}"] = ctx.run(measure_stored, width, role="count")
         except Pending as e:
             waiting.append(e)
+    try:
+        equiv = ctx.run(equivalence, OURS_WIDTH, role="count")
+    except Pending as e:
+        waiting.append(e)
     if waiting:
         raise waiting[0]
-    return ctx.run(publish, timed, stored, padded, role="prep")
+    return ctx.run(publish, timed, stored, padded, equiv, role="prep")
 
 
 COMPUTE: dict[str, Any] = {"prep": dict(cpu=2, timeout=1800), "count": dict(cpu=4, memory=16384, timeout=3600)} | {
