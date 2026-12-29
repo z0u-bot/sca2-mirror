@@ -9,16 +9,21 @@ r"""
 
 /// tip |
 <!-- lede -->
-We limited the block-local backprop mask and its mute to the writers of each block (the attention and MLP output projections); the readers learned from the plain gradient. The op still went onto $e_1$ at the answers, and spill stayed within the D2.2 criterion in all four runs. The edit removed a little less than with the whole block masked, and about as much as with the mask and mute on the backprop. The op lay less far along $e_1$ at slice 2, and at slice 3 it spread a little beyond the answers.
+We limited the block-local backprop mask and its mute to the writers of each block (the attention and MLP output projections); the readers learned from the plain gradient. The op still went onto $e_1$ at the answers, and spill stayed within the D2.2 criterion in all four runs.
 ///
+
+The edit removed a little less than with the whole block masked, and about as much as with the mask and mute on the backprop. The op lay less far along $e_1$ at slice 2, and at slice 3 it spread a little beyond the answers.
+
+Observations
+:   [E1](#the-mask-on-the-writers-e1): with only the writers masked, the op went onto $e_1$ at the answers and spill stayed within the criterion in four runs of four, with a little less removal than with the whole block masked.
 
 In the [update-mask experiment](/docs/m2/update-mask/report.py), the focused pull mask and a directional mute acted on each block at the slice it writes, on every parameter of the block: the readers, which take in the state, and the writers, which put the result back onto the stream.[^stream] With the focus over slices and the mute, that _block-local backprop mask_ placed the op on $e_1$ and kept spill within the D2.2 criterion in every run.
 
 [^stream]: Stream: the residual stream, the running state that each block reads from and adds its output to.
 
-Here the same masks reach only the writers, and the readers learn from the plain gradient, as the earlier blocks do. A mask on the writers alone acts on particular weights, so it is an update mask in the sense of the [method-cost experiment](https://github.com/z0u/sca2/pull/427), which estimated that such a mask might cost about a plain step.
+Here the same masks reach only the writers, and the readers learn from the plain gradient, as the earlier blocks do. A mask on the writers alone acts on particular weights, so it is an update mask in the sense of the [method-cost experiment](https://github.com/z0u/sca2/pull/427), which estimated that such a mask might cost about a plain step. The form tested here is not yet that cheap one (see Scope and method), so these runs say whether it localizes, not what it costs.
 
-With the readers unmasked, the labelled contexts teach each block to compute whatever helps the task, wherever it can; only the write onto the stream is held to $e_1$. Does the op still land on the axis, and does the edit still remove it?
+With the readers unmasked, the labelled contexts teach each block to compute whatever helps the task, wherever it can; only the write onto the stream is held to $e_1$. Does the op still go onto the axis, and does the edit still remove it?
 """
 
 # %%
@@ -432,21 +437,23 @@ _e1_sites_alt = """
 rf"""
 ## The mask on the writers (E1)
 
-Removal is the main measure, with spill beside it.
+Does the op still go onto $e_1$ when only the writers are masked? Removal is the main measure, with spill beside it.
 
 {curves_draw(curves_data(E1), "e1", _e1_alt)}
 
-With only the writers masked, the op still went onto $e_1$. The edit took `difference` to near zero from early in training in all four runs, and the edited curve of the other ops stayed on the trained one to the end. After about epoch 250 the edit left a little more of `difference` behind than in the other conditions.
+With only the writers masked, the op still went onto $e_1$. In the top row of the figure, the edit (dashed) took `difference` to near zero from early in training in all four runs, and the edited curve of the other ops stayed on the trained one to the end. After about epoch 250 the edit left a little more of `difference` behind than in the other conditions.
 
 The model learned `difference` about as fast as with the block-local mask. In one run (seed 901) the HSV ops rose a little later, near epoch 140, still well within the range of plain training.
 
 {end_table(E1, _table_caption)}
 
-Spill ended within the criterion in all four runs, below zero in each. Removal ended a little below the block-local mask in every run, and about level with the mute on the backprop. The lowest run (seed 902) is below every comparison run. The model ended about as good at the task, with seed 901 a little lower on every op.
+Spill ended within the criterion in all four runs, below zero in each. Removal ended below the block-local mask by a few hundredths at two seeds and by about a tenth at a third (seed 902, below every comparison run), and about level at the fourth; it ended about level with the mute on the backprop. We had thought the unmasked readers might learn to compute the op off the axis, where the edit cannot reach it. The lower removal and the little left behind late in training fit some of that, but most of the op still went through $e_1$. The model ended about as good at the task, with seed 901 a little lower on every op.
+
+The next figure shows, slice by slice, where along a context the states lie along $e_1$.
 
 {sites_draw(sites_data(E1), _e1_sites_alt, "e1")}
 
-The states lie much as with the block-local mask, but less far along the axis. Nothing lies along $e_1$ at slice 1. At slice 2 only the answers do: `difference` a little over half as far as with the block-local mask, and the other ops near zero.
+They lie much as with the block-local mask, but less far along the axis. Nothing lies along $e_1$ at slice 1. At slice 2 only the answers do: `difference` a little over half as far as with the block-local mask, and the other ops near zero.
 
 At slice 3 the answers of `difference` lie a little less far along $e_1$ than with the block-local mask, and the states between the answers, of `difference` and of the other ops, lie slightly along it too. The other ops stay well short of `difference` at every slice before the last.
 """
@@ -456,9 +463,7 @@ At slice 3 the answers of `difference` lie a little less far along $e_1$ than wi
 r"""
 ## Discussion
 
-Masking only the writers was enough to place the op on $e_1$ in these runs. We had thought the unmasked readers might learn to compute the op off the axis, where the edit cannot reach it. Removal came down by up to a few hundredths at three seeds and by about a tenth at the fourth, and the edit left a little more of `difference` behind late in training. So some of that may happen, but most of the op still went through $e_1$.
-
-With the readers free, the op leaned less far along the axis at slice 2, and at slice 3 a little of it spread to positions between the answers. These runs do not say why.
+Masking only the writers was enough to place the op on $e_1$ in these runs, at a little less removal (E1). These runs do not say why, with the readers free, the op leaned less far along the axis at slice 2 and spread a little at slice 3.
 
 In this model, masking what each block writes onto the stream did most of what masking the whole block did. That favors gradient routing as an update mask on a few weights, the shape that the method-cost experiment found might cost about a plain step. The form here still masks the gradient at the block output, though. The cheap form would mask it at each output projection itself, inside the normalization of each block, and that may change the result.
 
