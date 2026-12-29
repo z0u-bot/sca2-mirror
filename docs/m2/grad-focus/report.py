@@ -1,0 +1,255 @@
+# ruff: noqa: B018
+# title: A gradient focus for the update mask
+
+# A small curiosity study: two to four runs and a short note, much shorter than the usual exploratory report.
+# `experiment.py` beside this script trains and scores the runs; the comparison runs come from the update-mask
+# experiment, at the same seeds.
+
+r"""
+# A gradient focus for the update mask
+
+/// tip |
+<!-- lede -->
+We tried focusing the update mask by the size of the task gradient at each state, in place of how far the state leans along $e_1$. In both runs the focus put the whole mask on an `=` state from the first epoch to the last, mostly at slice 1, and little of the op went onto $e_1$: the edit removed a fifth to a third of `difference`, where the base removes most of it. Spill stayed near zero and learning was unaffected. So the plain gradient size points at the hardest prediction in a context, which here is the answer that `=` predicts, and that is not where this mask needs to act.
+///
+
+The best mask so far, from the [update-mask experiment](/docs/m2/update-mask/report.py), decides where on a labelled `difference` context to act from how far each state already lies along $e_1$. Here the same mask takes its focus from the gradient: the state where the task gradient is largest gets the whole mask. A focus like that needs no lean to start from, and the hope was that it would find the states the answer depends on.
+"""
+
+# %%
+
+import json
+import tempfile
+from pathlib import Path
+from typing import Any
+
+import matplotlib.pyplot as plt
+import numpy as np
+
+import experiment as ex
+from mini.lit import memo, stop
+from mini.store import project_store
+from mini.vis import figure_html, light_dark, spread, themed
+
+um, ms = ex.um, ex.ms
+
+
+def fetch_optional(ref: str) -> Any | None:
+    """The JSON a ref points at, or None when nothing has been published under it yet."""
+    store = project_store()
+    art = store.get_refs([ref]).get(ref)
+    if art is None:
+        return None
+    with tempfile.TemporaryDirectory() as tmp:
+        return json.loads(Path(store.get(art, Path(tmp) / "results.json")).read_text())
+
+
+OPS: tuple[str, ...] = tuple(ex.OP_NAMES)
+D = OPS.index(ex.ANCHORED_OP)
+OTHER = [o for o in range(len(OPS)) if o != D]
+GRAD = "grad-mute-r2"
+SHOWN = {ex.BASE: "focus on |α| (base)", GRAD: "focus on the gradient"}
+
+_BASE = {lab: r for lab, r in (fetch_optional(um.RESULTS_REF) or {"runs": {}})["runs"].items() if r["kind"] == ex.BASE}
+_OURS = (fetch_optional(ex.RESULTS_REF) or {"runs": {}})["runs"]
+RUNS: dict[str, dict] = _BASE | _OURS
+SELECTION: dict[str, dict] = (fetch_optional(ex.SELECTION_REF) or {"runs": {}})["runs"]
+WOULD: dict[str, dict] = (fetch_optional(ex.SELECTION_BASE_REF) or {"runs": {}})["runs"]
+
+
+def of_condition(kind: str) -> list[str]:
+    return sorted((lab for lab, r in RUNS.items() if r["kind"] == kind), key=lambda lab: RUNS[lab]["model_seed"])
+
+
+BASE_RUNS, GRAD_RUNS = of_condition(ex.BASE), of_condition(GRAD)
+SEEDS = sorted({RUNS[lab]["model_seed"] for lab in GRAD_RUNS})
+
+
+def edit_measures(axes: dict) -> dict[str, float]:
+    """The D2.2 measurements of the e₁ edit from the axis scoring of one run, as the masking scout takes them."""
+    drop, clean, null = np.array(axes["drop"]), np.array(axes["clean"]), np.array(axes["null"])
+    net = drop[0] - np.median(drop[1:], axis=0)  # (doses, ops)
+    way = clean[D] - null[D]
+    return {
+        "difference": float(clean[D]),
+        "removal": float(net[-1, D] / way),
+        "task": float(clean[OTHER].mean()),
+        "spill": float(net[:, OTHER].max()),
+    }
+
+
+G = {lab: edit_measures(r["axes"]) for lab, r in RUNS.items() if r.get("axes")}
+
+ROLES = ("first operand", "`?`", "second operand", "`=`", "answer", "separator")
+
+
+def role_share(sel: dict) -> tuple[np.ndarray, np.ndarray]:
+    """From one selection measurement: the share of contexts in which the whole mask is at each role (summed over
+    slices and the four equations), and at each slice (summed over positions).
+    """
+    top = np.array(sel["top"])  # (slices, positions)
+    return top.reshape(3, 4, 6).sum(axis=(0, 1)), top.sum(axis=1)
+
+
+def along(sel: dict) -> tuple[list[int], np.ndarray, np.ndarray]:
+    """`role_share` at each kept epoch and at the end (epoch 400)."""
+    epochs = sorted(int(e) for e in sel.get("along", {}))
+    shares = [role_share(sel["along"][str(e)]) for e in epochs] + [role_share(sel)]
+    return [*epochs, ex.EPOCHS], np.array([s[0] for s in shares]), np.array([s[1] for s in shares])
+
+
+def table_html(head: list[str], rows: list[list[str]], caption: str) -> str:
+    import re
+
+    def code(c: str) -> str:
+        return re.sub(r"`([^`]+)`", r"<code>\1</code>", c)
+
+    ths = "".join(f"<th{' class=num' if i else ''}>{code(h)}</th>" for i, h in enumerate(head))
+    body = "".join(
+        "<tr>" + "".join(f"<td{' class=num' if i else ''}>{code(c)}</td>" for i, c in enumerate(r)) + "</tr>"
+        for r in rows
+    )
+    return figure_html(f"<table><thead><tr>{ths}</tr></thead><tbody>{body}</tbody></table>", caption=caption)
+
+
+def end_table(caption: str) -> str:
+    """One row per condition at the seeds of the gradient runs: median with the range."""
+    head = ["focus", "`difference`", "removal ↑", "other ops", "spill ↓"]
+    rows = []
+    for kind, labels in ((ex.BASE, BASE_RUNS), (GRAD, GRAD_RUNS)):
+        labs = [lab for lab in labels if RUNS[lab]["model_seed"] in SEEDS and lab in G]
+        rows.append([
+            f"{SHOWN[kind]} ({len(labs)} runs)",
+            *(spread([G[lab][k] for lab in labs]) for k in ("difference", "removal", "task", "spill")),
+        ])  # fmt: skip
+    return table_html(head, rows, caption)
+
+
+# %%
+
+if not (GRAD_RUNS and all(lab in G and lab in SELECTION for lab in GRAD_RUNS) and WOULD):
+    stop("Results to come.")
+
+
+def placement_data() -> dict:
+    """The role and slice of the whole mask over training, for the gradient runs and for the gradient focus measured
+    on the base runs.
+    """
+
+    def runs_of(sels: dict[str, dict], labels: list[str]) -> list[dict]:
+        out = []
+        for lab in labels:
+            epochs, roles, slices = along(sels[lab])
+            out.append({"epochs": epochs, "roles": roles.tolist(), "slices": slices.tolist()})
+        return out
+
+    return {
+        "columns": [
+            {"name": "gradient focus, measured on the base runs", "runs": runs_of(WOULD, sorted(WOULD))},
+            {"name": "gradient focus, in training", "runs": runs_of(SELECTION, GRAD_RUNS)},
+        ]
+    }
+
+
+ROLE_INKS = ("#8c6d31", "#7b4173", "#bd9e39", "#b2182b", "#2166ac", "#636363")
+
+
+@memo
+def placement_draw(data: dict, alt_text: str) -> str:
+    @themed(
+        name="grad-focus-placement",
+        alt_text=alt_text,
+        caption="""
+            **Where the gradient focus puts the whole mask, over training.** Left: the focus measured on the
+            checkpoints of the base runs, which trained with the |α| focus. Right: the runs trained with the gradient
+            focus. Top row: the share of held-out `difference` contexts in which the state with the whole mask is at
+            each role (any of the four equations). Bottom row: the same by slice. The thick line is the median over
+            runs, the hairlines are the runs.
+        """,
+    )
+    def _plot() -> plt.Figure:
+        cols = data["columns"]
+        fig, axes = plt.subplots(2, len(cols), figsize=(6.4, 3.8), layout="constrained", sharex=True, sharey=True)
+        slice_inks = (light_dark("#bbb", "#666"), light_dark("#777", "#999"), light_dark("#222", "#eee"))
+        for j, col in enumerate(cols):
+            for row, key, names, inks in (
+                (0, "roles", [r.strip("`") for r in ROLES], [light_dark(c, c) for c in ROLE_INKS]),
+                (1, "slices", ["slice 1", "slice 2", "slice 3"], list(slice_inks)),
+            ):
+                ax = axes[row, j]
+                for k, (name, ink) in enumerate(zip(names, inks, strict=True)):
+                    ys = np.array([r[key] for r in col["runs"]])[:, :, k]
+                    x = col["runs"][0]["epochs"]
+                    for y in ys:
+                        ax.plot(x, y, "-", lw=0.5, color=ink, alpha=0.6)
+                    ax.plot(x, np.median(ys, axis=0), "-o", ms=2.5, lw=1.4, color=ink, label=name)
+                ax.set_xscale("log", base=2)
+                ax.set_xticks([4, 16, 64, 256], ["4", "16", "64", "256"])
+                ax.xaxis.set_minor_locator(plt.NullLocator())
+                ax.set_ylim(-0.02, 1.02)
+                ax.tick_params(labelsize=6)
+                if row == 0:
+                    ax.set_title(col["name"], fontsize=7)
+                if row == 1:
+                    ax.set_xlabel("epoch", fontsize=7)
+                if j == len(cols) - 1:
+                    ax.legend(fontsize=6, frameon=False, loc="center left", bbox_to_anchor=(1.0, 0.5))
+            axes[0, 0].set_ylabel("share at role", fontsize=7)
+            axes[1, 0].set_ylabel("share at slice", fontsize=7)
+        return fig
+
+    return _plot()
+
+
+_table_caption = """
+    **End-of-training measurements at the same seeds.** Median over the runs, with the smallest and largest beneath.
+    `difference` and other ops: expected match as trained. Removal: the share of `difference` the $e_1$ edit takes
+    away, net of the same edit along other axes. Spill: the largest net drop on another op; the D2.2 criterion is 0.02.
+"""
+
+_placement_alt = (
+    "Two columns of line charts over epochs 4 to 400 on a log axis. Top row, share of contexts with the whole mask"
+    " at each role: in both columns the `=` line sits at 1 throughout and every other role near 0. Bottom row, share"
+    " by slice: measured on the base runs, the leader moves from slice 1 early to slices 2 and 3 by epoch 128; in the"
+    " gradient-focus runs it stays mostly at slice 1, with slice 2 taking a fifth to a third from epoch 16 on."
+)
+
+f"""
+## Results
+
+The gradient focus ran at seeds 900 and 901. The table compares the two runs with the base runs at the same seeds.
+
+{end_table(_table_caption)}
+
+The model learned every op about as well as with the base focus, and the edit took nothing from the other ops. But it took little from `difference` either: a fifth to a third net of the edit along other axes, and under half before that. At the end of training the `difference` states lie less than a tenth of the way along $e_1$ at any slice, where in the base runs they reach about a quarter at slice 2. Two seeds are few, but the gap from the base is wide and both runs agree, so we did not run the other two.
+
+The figure shows where the focus put the whole mask.
+
+{placement_draw(placement_data(), _placement_alt)}
+
+In nearly every context the largest gradient is at an `=` state, from epoch 4 on, both in training and when the same focus is measured on the base checkpoints. The state at `=` predicts the answer, which the model can only get right once it has inferred the op, so its prediction stays uncertain and the gradient there stays large. Over slices the two columns part. On the base checkpoints the leader moves from slice 1 to slices 2 and 3 as training goes on; under the gradient focus it stays mostly at slice 1. Under the update mask, a mask at slice 1 holds back only the first block, so the later blocks were free to write the op off the axis. That fits the low removal, though these runs do not test it.
+
+In the [masking scout](/docs/m2/masking-scout/report.py), a mask placed by an oracle at every `=` state removed about two-thirds of `difference`, so `=` alone does not explain how little was removed here; the scout runs differed in several ways (a backprop mask with no focus, no mute, and no clean embedding table).
+
+The size of the plain task gradient is a poor guide to where this concept goes, at least in this task, because it is dominated by how hard each prediction is. A focus built from the gradient might still help if it left out that part, for example by scoring each state by the gradient arriving from later positions only. That needs one backward pass per position, so we did not try it here.
+"""
+
+# %%
+
+r"""
+## Method
+
+The base is the `upd-mute-r2` condition: a mask on slices 1 to 3 of the half of the `difference` contexts that have a label, acting on the update of the block that writes each slice, with a faint directional mute on the contexts with no label and the embedding table held off $e_1$. Its focus gives the whole mask to the state that leans most along $\pm e_1$ over the positions and slices of a context, and a share of it to the others.
+
+Here the focus scores each state by the size $s$ of the gradient of the task loss arriving at it. Each step first runs a plain backward pass for these gradients, then gives a state the mask strength $(s / s_{\mathrm{lead}})^{1/\tau}$, where $s_{\mathrm{lead}}$ is the largest size over the positions and slices of its context. $\tau$ eases from 1 to 0.1 by epoch 100, as in the base. Only the gradient off $e_1$ is masked, and no gradient is scaled up. The extra pass costs about 40% more per step. Each slice can also be normalized on its own, inside the one backward pass that the update mask already makes, at no extra cost; that form was not run.
+
+Everything else, seeds included, is the base condition. Checkpoints were kept along training, and the base runs kept them too, so the gradient focus could be measured on them without training.
+
+## References
+
+[update-mask](/docs/m2/update-mask/report.py)
+:   The focused mask on each block's own update, with a directional mute matched to the flat faint mute on the backprop, kept spill within the D2.2 criterion in four runs of four, with removal about as on the backprop.
+
+[masking-scout](/docs/m2/masking-scout/report.py)
+:   Among other forms, a backprop mask given by an oracle at every `=` state removed about two-thirds of `difference` and slowed its learning, where a mask at the answers removed nearly all of it.
+"""

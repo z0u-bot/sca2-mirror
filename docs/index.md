@@ -810,6 +810,14 @@ D2.3 starts from the low runs of D2.2: under a fixed label draw, a few runs in e
 
     <!-- mini:figures ./m2/update-mask/report.py -->
 
+- [A gradient focus for the update mask](./m2/grad-focus/report.py)
+
+    The update mask with its focus set by the size of the task gradient at each state, in place of the lean along e₁. The focus put the whole mask on an `=` state in nearly every context, mostly at slice 1, and the edit removed only a fifth to a third of the op, with no spill and no cost to learning.
+
+    <span class="tags">`exploratory` `in-context` `labels`</span>
+
+    <!-- mini:figures ./m2/grad-focus/report.py -->
+
 - [How the task gradient along e₁ changes over training](./m2/task-gradient/report.py)
 
     A check, on the stored runs of the recipe of record, of whether the anti schedule falls together with the gradient the task sends along e₁. It does not: the task push grows over training. After the first epochs an anti term on a flat weight would keep a roughly fixed share of it, so a weight tied to the task gradient would act much like a flat anti weight; the recipe lowers the share by easing the weight, most at the deep slices.
