@@ -11,7 +11,7 @@ The runs reuse the scout's training and scoring (`masking-scout/experiment.py`) 
 runs of the same masks on the backprop are the comparison.
 
     MINI_PROFILE=dev bin/mini run docs/m2/update-mask/experiment.py --app modal   # STAGE = "smoke"
-    bin/mini run docs/m2/update-mask/experiment.py --app modal --budget 2h        # STAGE = "step3", ...
+    bin/mini run docs/m2/update-mask/experiment.py --app modal --budget 2h        # STAGE = "step1", ...
     bin/mini status update-mask
 """
 
@@ -86,12 +86,22 @@ CONDITIONS: dict[str, dict[str, Any]] = {
         "push_unlabelled": True,
         "push_outward": True,
     },
+    # The matched and reversed mutes on the update mask with the focus over slices, as in the scout.
+    "upd-mute-r2": ms.CONDITIONS[BASE]
+    | {"block_local": True, "push": MATCHED_MUTE, "push_unlabelled": True, "push_outward": True},
+    "upd-mute-rev-r2": ms.CONDITIONS[BASE]
+    | {"block_local": True, "push": REVERSED_MUTE, "push_unlabelled": True, "push_outward": True},
 }
 
 STEPS: dict[str, tuple[tuple[str, int], ...]] = {
     "step1": tuple((c, s) for c in ("upd-r2", "upd-each-r2") for s in SEEDS[:2]),
     "step2": (*(("upd-each-r2", s) for s in SEEDS[2:]), *(("upd-each-mute-r2", s) for s in SEEDS)),
     "step3": tuple(("upd-each-mute-rev-r2", s) for s in SEEDS[:2]),
+    "step4": (
+        *(("upd-r2", s) for s in SEEDS[2:]),
+        *(("upd-mute-r2", s) for s in SEEDS),
+        *(("upd-mute-rev-r2", s) for s in SEEDS[:2]),
+    ),
 }
 """The runs each step adds, as (condition, seed). A stage runs its step and every step before it."""
 
@@ -228,7 +238,7 @@ def upto(step: str) -> tuple[tuple[str, int], ...]:
     return tuple(r for name in names[: names.index(step) + 1] for r in STEPS[name])
 
 
-STAGE = "step3"
+STAGE = "step4"
 """Which entry `main` runs: `smoke`, or a step of `STEPS`."""
 
 
