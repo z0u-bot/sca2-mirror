@@ -45,7 +45,7 @@ ORDER = (PLAIN, SCA, BP_FLAT, BP, BP_UPD, BLK, SGTM, SCA_BP, SCA_READ)
 METHODS = sorted(METHODS, key=lambda m: ORDER.index(m["label"]))
 KINDS = ("mixed", "labelled", "unlabelled")
 SPILL_CRITERION = 0.02
-"""The D2.2 criterion on spill (E5)."""
+# The D2.2 criterion on spill (E5).
 
 
 def step_of(m: dict, kind: str) -> str:
@@ -266,7 +266,7 @@ rf"""
 
 /// tip |
 <!-- lede -->
-On the batches our runs train on, which mix labelled and unlabelled contexts, the loss terms cost what a plain training step costs. Most masks cost one or two pass units more, up to about twice the plain step. Split the batches by label, and every method we tried comes back to about the plain cost except the block-local backprop mask. Trained on batches split this way, the best backprop recipe ended where it did on mixed batches.
+On the batches our runs train on, which mix labelled and unlabelled contexts, the loss terms cost what a plain training step costs. Most masks cost one or two pass units more, up to about twice the plain step. Split the batches by label, and every method we tried comes back to about the plain cost except the block-local backprop mask. Trained with the split made within each step, the best backprop recipe ended where it did on mixed batches.
 ///
 
 On our corpus the split loses nothing to padding.[^padding] If we split within each optimizer step, by microbatch (a slice of the batch whose gradient is summed with the others before the update), the update is the same as on the mixed batch.
@@ -477,7 +477,7 @@ def train_table() -> str:
     head = "| training | " + " | ".join(h for _, h in keys) + " |\n|---|" + "--:|" * len(keys) + "\n"
     rows = [
         f"| {arm} ({len(ms)} runs) | "
-        + " | ".join(spread([m[k] for m in ms], ".0f" if k == "reach" else ".2f") for k, _ in keys)
+        + " | ".join(spread([m[k] for m in ms], {"reach": ".0f", "spill": ".3f"}.get(k, ".2f")) for k, _ in keys)
         + " |"
         for arm, ms in MEASURED.items()
     ]
