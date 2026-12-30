@@ -418,6 +418,9 @@ class RouteSpec:
     position: the query, key and value projection and the MLP up-projection of block *i*, for *i* in `slices`,
     take their weight gradient from the axis components of their input at the positions weighted by `labelled`,
     and from every component elsewhere. The one-pass, per-position form of `reader_mask` (`masked_matmul`)."""
+    reader_scale: float = 1.0
+    """Under `reader_weighted`, the share of the pull mask that the readers take: their mask removes this share of
+    what the pull mask removes from the writer of the slice they read."""
     writer_step: bool = False
     """Under `writer_update`, whether each writer is masked at the state after its nGPT step in place of at its
     projection output: the attention writer at the state between the attention and the MLP, the MLP writer at the
@@ -693,7 +696,7 @@ def _routed_grads(spec: RouteSpec, n_lines: int, pull: AnchorSpec | None, two_pa
                     labelled if spec.reader_update and not spec.reader_weighted else None,
                     pull_sel,
                     spec.axes,
-                    masks if spec.reader_update and spec.reader_weighted else None,
+                    1.0 - spec.reader_scale * (1.0 - masks) if spec.reader_update and spec.reader_weighted else None,
                     spec.writer_step,
                 )
             return stream_and_logits_routed(m, x, masks, outward, spec.block_local, spec.writers_only)
