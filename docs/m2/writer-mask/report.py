@@ -172,7 +172,8 @@ SEED_MARKS = {900: "o", 901: "s", 902: "D", 903: "^"}
 # %%
 
 
-# One block, left to right: six boxes (readers, writers, and the normalize-and-step boxes) between the states.
+# One block, left to right: six boxes (readers, writers, and the normalize-and-step boxes) between the states. The
+# step boxes hold no weights in this model: the step is a fixed fraction, 1/n_layer.
 BOX_X = (1.25, 2.6, 4.0, 6.3, 7.65, 9.05)
 BOX_KIND = ("r", "w", "s", "r", "w", "s")
 BOX_LABEL = (
@@ -184,10 +185,11 @@ BOX_LABEL = (
     "normalize\n+ step",
 )
 STATE_X = (0.0, 5.15, 10.2)
-# Where a mask can act: at the output of each writer, at the state after each step, at the input of each reader.
-AT = {"attn out": 3.3, "mid": 5.15, "mlp out": 8.35, "block out": 10.2, "attn in": 0.6, "mlp in": 5.72}
+# Where a mask can act: at the output of each writer, at the state after each step, and, for the reader mask, at the
+# state each reader reads.
+AT = {"attn out": 3.3, "mid": 5.15, "mlp out": 8.35, "block out": 10.2, "attn in": 0.0, "mlp in": 5.15}
 SLOT = {"attn in": 0, "attn out": 2, "mid": 3, "mlp in": 3, "mlp out": 5, "block out": 6}
-ALL = frozenset(range(6))
+WEIGHTS = frozenset({0, 1, 3, 4})
 WRITERS = frozenset({1, 4})
 
 
@@ -195,42 +197,51 @@ def kind_ink(kind: str) -> str:
     return {"r": ink_other(), "w": ink_diff(), "s": light_dark("#888", "#888")}[kind]
 
 
-# The forms, as drawn: the boxes whose weights take the masked gradient, and the masks as (where, boxes it reaches).
+# The forms, as drawn: the boxes whose weights take the masked gradient, and the masks as (where, boxes it reaches,
+# how). "on": the masked gradient flows on back through the block, as far as `to` ("block" for the block input,
+# "stream" for the blocks before). "rule": a custom backward rule hands the masked gradient to one weight alone.
 FORMS: dict[str, dict] = {
     "all weights, through the stream": {
-        "fill": ALL, "masks": [("block out", ALL)], "through": True, "kinds": [FLAT_FAINT],
+        "fill": WEIGHTS, "masks": [("block out", WEIGHTS, "stream")], "kinds": [FLAT_FAINT],
     },
-    "whole block, at block output": {"fill": ALL, "masks": [("block out", ALL)], "kinds": [ex.BASE]},
-    "writers, at block output": {"fill": WRITERS, "masks": [("block out", WRITERS)], "kinds": ["wr-mute-r2"]},
+    "whole block, at block output": {
+        "fill": WEIGHTS, "masks": [("block out", WEIGHTS, "block")], "kinds": [ex.BASE],
+    },
+    "writers, at block output": {
+        "fill": WRITERS, "masks": [("block out", WRITERS, "block")], "kinds": ["wr-mute-r2"],
+    },
     "writers, at own output": {
-        "fill": WRITERS, "masks": [("attn out", {1}), ("mlp out", {4})],
+        "fill": WRITERS, "masks": [("attn out", {1}, "rule"), ("mlp out", {4}, "rule")],
         "kinds": ["wu-mute-r2", "wu-mute-3q-r2", "wu-mute-half-r2"],
     },
-    "writers, after each step": {"fill": WRITERS, "masks": [("mid", {1}), ("block out", {4})], "kinds": ["ws-mute-r2"]},
+    "writers, after each step": {
+        "fill": WRITERS, "masks": [("mid", {1}, "rule"), ("block out", {4}, "rule")], "kinds": ["ws-mute-r2"],
+    },
     "writers at own output + readers": {
-        "fill": ALL - {2, 5}, "masks": [("attn out", {1}), ("mlp out", {4}), ("attn in", {0}), ("mlp in", {3})],
+        "fill": WEIGHTS,
+        "masks": [("attn out", {1}, "rule"), ("mlp out", {4}, "rule"), ("attn in", {0}, "rule"), ("mlp in", {3}, "rule")],
         "kinds": ["wu-mute-wreaders-t-r2", "wu-mute-wreaders-q-r2", "wu-mute-wreaders-r2"],
     },
 }  # fmt: skip
 
 
-def draw_block(ax, fill=frozenset(), masks=(), through=False, labels=True, h=0.62) -> None:  # noqa: C901
-    """One block on `ax`: boxes filled where their weights take the masked gradient, a mark where each mask acts,
-    and a line from each mark back to the boxes it reaches.
+def draw_block(ax, fill=frozenset(), masks=(), labels=True, h=0.62) -> None:  # noqa: C901
+    """One block on `ax`, with dots for the blocks around it: boxes filled where their weights take the masked
+    gradient, a mark where each mask acts, and a line from each mark back to the boxes it reaches (solid where the
+    masked gradient flows on back through the block, dotted where a backward rule hands it to one weight alone).
     """
     from matplotlib.patches import FancyArrowPatch, FancyBboxPatch
 
     fg = light_dark("#222", "#ddd")
+    faint = light_dark("#999", "#777")
     w = 1.0
     size = 6.5 if labels else 5.5
     for k, (x, kind) in enumerate(zip(BOX_X, BOX_KIND, strict=True)):
         ink = kind_ink(kind)
         ax.add_patch(
             FancyBboxPatch((x - w / 2, -h / 2), w, h, boxstyle="round,pad=0.02,rounding_size=0.08",
-                           fc=ink if k in fill else "none", alpha=None, ec=ink, lw=1.1)
+                           fc=(*plt.matplotlib.colors.to_rgb(ink), 0.28) if k in fill else "none", ec=ink, lw=1.1)
         )  # fmt: skip
-        if k in fill:
-            ax.patches[-1].set_facecolor((*plt.matplotlib.colors.to_rgb(ink), 0.28))
         text = BOX_LABEL[k] if labels else {"r": "r", "w": "w", "s": "step"}[kind]
         ax.text(x, 0, text, ha="center", va="center", fontsize=size, color=fg)
     if labels:
@@ -241,9 +252,15 @@ def draw_block(ax, fill=frozenset(), masks=(), through=False, labels=True, h=0.6
     else:
         for x in STATE_X:
             ax.plot([x], [0], marker="o", ms=2.5, color=fg)
+    # The blocks before and after.
+    out = 0.75 if labels else 0.45
+    for x in (STATE_X[0] - out, STATE_X[2] + out):
+        ax.text(x, 0, "···", ha="center", va="center", fontsize=9, color=faint)
 
-    def arrow(x0, x1, y0=0.0, y1=0.0, color=fg, lw=0.7):
-        ax.add_patch(FancyArrowPatch((x0, y0), (x1, y1), arrowstyle="-|>", mutation_scale=7, color=color, lw=lw))
+    def arrow(x0, x1, y0=0.0, y1=0.0, color=fg, lw=0.7, ls="-"):
+        ax.add_patch(
+            FancyArrowPatch((x0, y0), (x1, y1), arrowstyle="-|>", mutation_scale=7, color=color, lw=lw, linestyle=ls)
+        )
 
     gap = (0.5 if labels else 0.08, w / 2 + 0.04)
     edges = [(STATE_X[0], gap[0]), *((x, gap[1]) for x in BOX_X[:3]), (STATE_X[1], gap[0])]
@@ -256,26 +273,28 @@ def draw_block(ax, fill=frozenset(), masks=(), through=False, labels=True, h=0.6
         ax.plot([x0, x0, x1], [0.22 if labels else 0.05, top, top], color=fg, lw=0.7)
         arrow(x1, x1, top, h / 2 + 0.02)
     # The masks, and where the masked gradient goes.
-    for i, (at, reach) in enumerate(masks):
+    for i, (at, reach, how) in enumerate(masks):
         x = AT[at]
         ink = ink_other() if at.endswith("in") else ink_diff()
+        ls = "-" if how != "rule" else (0, (1.2, 1.2))
+        on_state = at in ("mid", "block out", "attn in", "mlp in")
         y = -h / 2 - 0.14 - 0.12 * (i % 2)
-        ax.plot(
-            [x], [-h / 2 - 0.04 if at not in ("mid", "block out") else -0.12], marker="^", ms=4, color=ink, zorder=5
-        )
+        ax.plot([x], [-0.12 if on_state else -h / 2 - 0.04], marker="^", ms=4, color=ink, zorder=5)
         targets = [BOX_X[k] for k in reach]
         left, right = min(*targets, x), max(*targets, x)
-        if through:
-            left = -0.4
-        ax.plot([x, x], [-0.18 if at in ("mid", "block out") else -h / 2 - 0.06, y], color=ink, lw=0.8)
-        if through:
-            arrow(x, left, y, y, color=ink, lw=0.8)
+        if how == "block":
+            left = STATE_X[0]
+        ax.plot([x, x], [-0.18 if on_state else -h / 2 - 0.06, y], color=ink, lw=0.8, linestyle=ls)
+        if how == "stream":
+            arrow(x, STATE_X[0] - out + 0.2, y, y, color=ink, lw=0.8)
         else:
-            ax.plot([left, right], [y, y], color=ink, lw=0.8)
+            ax.plot([left, right], [y, y], color=ink, lw=0.8, linestyle=ls)
+        if how == "block":
+            ax.plot([left, left], [y - 0.05, y + 0.05], color=ink, lw=0.8)
         for tx in targets:
             if abs(tx - x) < 1e-9:
                 continue
-            arrow(tx, tx, y, -h / 2 - 0.02, color=ink, lw=0.8)
+            arrow(tx, tx, y, -h / 2 - 0.02, color=ink, lw=0.8, ls=ls)
 
 
 def where_draw() -> str:
@@ -284,14 +303,15 @@ def where_draw() -> str:
     @themed(
         name="writer-mask-where",
         alt_text="""
-            One block drawn left to right, attention then MLP, each followed by a normalize-and-step box. The
+            One block drawn left to right, with dots for the blocks before and after: attention then MLP, each
+            followed by a normalize-and-step box. The
             one-pass form masks each writer right at its output, before the step; the form after the step masks
             after each step; the E1 writer mask and the block-local mask mask only at the block output, after both
             sublayers.
         """,
         caption=r"""
             **Where each form masks the gradient, in block $\ell$.** Readers (r) in blue, writers (w) in red. Each
-            step box normalizes the output of its sublayer and steps the state a learned fraction of the way toward
+            step box normalizes the output of its sublayer and steps the state a fixed fraction of the way toward
             it. The block reads slice $\ell-1$ and writes slice $\ell$. A mark names the forms that mask the
             gradient at that point, for the weights of the writer before it; the writer mask of E1 masks the
             gradient of both writers at the block output.
@@ -300,7 +320,7 @@ def where_draw() -> str:
     def _plot() -> plt.Figure:
         fg = light_dark("#222", "#ddd")
         fig, ax = plt.subplots(figsize=(7.2, 1.9), layout="constrained")
-        ax.set_xlim(-0.75, 10.95)
+        ax.set_xlim(-1.05, 11.25)
         ax.set_ylim(-1.05, 1.35)
         ax.axis("off")
         draw_block(ax)
@@ -332,30 +352,32 @@ def forms_draw() -> str:
     @themed(
         name="writer-mask-forms",
         alt_text="""
-            Six slim copies of the block, one per form. The stream-wide mask fills every box and its masked
-            gradient runs on out of the block into earlier blocks; the block-local mask fills every box and stops
-            at the block input. The E1 writer mask fills the two writers, both reached from the block output. The
+            Six slim copies of the block, one per form. The stream-wide mask fills every reader and writer,
+            and a solid line runs from the block output on out of the block into earlier blocks; for the
+            block-local mask the same line stops at the block input. The E1 writer mask fills the two writers, both reached from the block output. The
             one-pass form fills the writers, each reached from its own output; the form after the step reaches the
-            attention writer from the mid-block state and the MLP writer from the block output. The last row adds
-            the readers, each masked at its own input.
+            attention writer from the mid-block state and the MLP writer from the block output. These two are drawn
+            with dotted lines. The last row adds the readers, each masked at the state it reads.
         """,
         caption="""
             **Which weights take the masked gradient, form by form.** One row per form, its boxes in the same
-            places as in the diagram above: readers (r), writers (w), and the normalize-and-step boxes. A filled
-            box takes the masked gradient; an outlined one learns from the plain gradient. A mark shows where a
-            mask acts, and the line under the row runs back from it to the boxes it reaches (red for the pull mask
-            and the mute, blue for the reader mask). In the first form the masked gradient goes on into the
-            blocks before.
+            places as in the diagram above: readers (r), writers (w), and the normalize-and-step boxes, which hold
+            no weights. A filled box takes the masked gradient; an outlined one learns from the plain gradient. A
+            mark shows where a mask acts (red for the pull mask and the mute, blue for the reader mask). A solid
+            line under the row shows the masked gradient flowing on back through the block, to the block input
+            (bar) or into the blocks before (arrow), with an arrow up into each box that takes it. A dotted line
+            shows a backward rule that hands the masked gradient to one weight alone, while the gradient that flows
+            on is plain.
         """,
     )
     def _plot() -> plt.Figure:
         fg = light_dark("#222", "#ddd")
         fig, axes = plt.subplots(len(FORMS), 1, figsize=(7.2, 0.72 * len(FORMS)), layout="constrained")
         for ax, (name, form) in zip(axes, FORMS.items(), strict=True):
-            ax.set_xlim(-0.6, 10.6)
+            ax.set_xlim(-0.7, 10.9)
             ax.set_ylim(-0.62, 0.72)
             ax.axis("off")
-            draw_block(ax, form["fill"], form["masks"], form.get("through", False), labels=False, h=0.42)
+            draw_block(ax, form["fill"], form["masks"], labels=False, h=0.42)
             ax.set_title(name, loc="left", fontsize=7, color=fg, pad=1)
         return fig
 
@@ -377,11 +399,17 @@ def pictogram(name: str) -> str:
             f'<rect x="{x}" y="1" width="{size}" height="{size}" fill="{fillc}" fill-opacity="0.45" '
             f'stroke="{colors[kind]}" stroke-width="1.2"/>'
         )
-    for at, _ in form["masks"]:
+    for at, *_ in form["masks"]:
         x = 1 + SLOT[at] * (size + gap) - gap / 2
         c = colors["r"] if at.endswith("in") else colors["w"]
         parts.append(f'<path d="M{x - 3},{size + 7} L{x + 3},{size + 7} L{x},{size + 3} Z" fill="{c}"/>')
     width = 6 * (size + gap) + 2
+    if any(how == "stream" for *_, how in form["masks"]):
+        # The masked gradient goes on into the blocks before: dots on either side, as in the figure.
+        parts = [f'<g transform="translate(14,0)">{"".join(parts)}</g>']
+        dots = '<text x="{x}" y="{y}" font-size="10" fill="#999" text-anchor="middle">···</text>'
+        parts += [dots.format(x=6, y=size), dots.format(x=width + 22, y=size)]
+        width += 28
     return (
         f'<svg width="{width}" height="{size + 9}" viewBox="0 0 {width} {size + 9}" role="img" '
         f'aria-label="{name}" style="vertical-align: middle">{"".join(parts)}</svg>'
@@ -396,7 +424,7 @@ rf"""
 This is a small exploratory study. E1 ran at seeds 900 to 903, and E2 and E3 at 900 and 901 (with one condition at all four), one run per seed, compared with runs already stored at the same seeds. Half the `difference` contexts are labelled, with the draw of which ones fixed for the whole run, and no context of another op has a label.
 
 Every run starts from the best condition of the [update-mask experiment](/docs/m2/update-mask/report.py), and those runs are the main comparison. That condition has
-(a) a pull mask on slices 1 to 3, focused on the size of the alignment over positions and slices and sharp by epoch 100, with its strength ramped in over 40 epochs and held to the end,
+(a) a pull mask on slices 1 to 3, focused on the size of the alignment over positions and slices and sharpening as its temperature falls from 1 to 0.1 by epoch 100, with its strength ramped in over 40 epochs and held to the end,
 (b) the embedding table held off $e_1$, and no anchor terms,
 (c) a directional mute on the contexts with no label, about 0.02 on the first block and falling by 0.005 a block to 0.005 on the last.
 
@@ -438,7 +466,7 @@ The table lists every condition, with a small copy of its row from that figure a
 ///
 
 Writer mask
-:   The block-local mask, reaching only the output projections of each block: the attention output and the MLP down-projection. Every other parameter of the block, the readers included, learns from the plain gradient. As with the block-local mask, each block runs twice in the forward pass; the first copy passes gradient only to the output projections, and the second to everything else. The mask acts at the block output, so the masked gradient passes back through the last step of the block before it reaches the MLP writer, and through the MLP as well before it reaches the attention writer.
+:   The block-local mask, reaching only the output projections of each block: the attention output and the MLP down-projection. Every other parameter of the block, the readers included, learns from the plain gradient. As with the block-local mask, each block runs twice in the forward pass; the first copy passes gradient only to the output projections, and the second to everything else. The pull mask is the focused one of (a), with the same schedule. The mask acts at the block output, so the masked gradient passes back through the last step of the block before it reaches the MLP writer, and through the MLP as well before it reaches the attention writer.
 
 Split by label
 :   Within each step, the labelled contexts move to a microbatch of their own, as in the [method-cost experiment](https://github.com/z0u/sca2/pull/427), so the focus runs on them alone. The gradients of the two microbatches add up to one update. The one-pass forms below run this way; the writer mask of E1 and the comparison runs do not.[^cost]
@@ -450,11 +478,11 @@ After the step
 :   The one-pass writer mask, taken at the state after each step: the MLP writer at the block output, which gives it the same gradient as the writer mask of E1, and the attention writer at the state between the attention and the MLP.
 
 Reader mask
-:   Added to the one-pass writer mask: a mask on the input weights of the blocks that read slices 1 to 3, the query, key, and value projections of the attention and the up-projection of the MLP. Each block takes the pull mask of the slice it reads, scaled by the _reader strength_. At strength 1, it removes from its weight gradient what the pull mask removes from the writer of that slice.
+:   Added to the one-pass writer mask: a mask on the input weights of the blocks that read slices 1 to 3, the query, key, and value projections of the attention and the up-projection of the MLP. Each block takes the focused pull mask of the slice it reads, scaled by the _reader strength_. At strength 1, it removes from its weight gradient what the pull mask removes from the writer of that slice.
 
 [^cost]: The focus still needs the states before any mask, which the split by label keeps to the labelled contexts, a few percent of the tokens.
 
-[^ngpt]: nGPT is the transformer variant we train: each block keeps the stream on the unit sphere, normalizing each sublayer output and stepping the state a learned fraction of the way toward it.
+[^ngpt]: nGPT is the transformer variant we train: each block keeps the stream on the unit sphere, normalizing each sublayer output and stepping the state a fixed fraction of the way toward it (a quarter, with four blocks). The steps hold no weights here.
 
 ## The measurements
 
