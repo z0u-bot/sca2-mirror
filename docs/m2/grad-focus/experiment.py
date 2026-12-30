@@ -71,12 +71,19 @@ CONDITIONS: dict[str, dict[str, Any]] = {
         "tau_start": 10.0,
         "split_rows": 24,
     },
+    # The share base with no focus: the mask at full strength (after the usual ramp) at every position and pulled
+    # slice of a labelled context, with the same block-local update, mute, clean table and split batches.
+    "flat-mute-r2": {
+        k: v for k, v in um.CONDITIONS[SHARE_BASE].items() if k not in ("tau_start", "tau_anneal_end", "abs")
+    }
+    | {"tau": None, "slice_tau": None, "selects": False, "split_rows": 24},
 }
 BASE_OF = {"grad-mute-r2": BASE, "share-each-mute-r2": SHARE_BASE}
 
 STEPS: dict[str, tuple[tuple[str, int], ...]] = {
     "step1": tuple(("grad-mute-r2", s) for s in SEEDS[:2]),
     "share1": tuple(("share-each-mute-r2", s) for s in SEEDS[:2]),
+    "flat1": tuple(("flat-mute-r2", s) for s in SEEDS[:2]),
 }
 
 PREFIX = "reports/m2/grad-focus"
@@ -224,7 +231,7 @@ def run(ctx: Ctx, runs: tuple[tuple[str, int], ...], epochs: int = EPOCHS, publi
     """Draw each run's labels, train it to *epochs*, score it, and publish every run so far."""
     resolved = ctx.run(ex2222.resolve_reused, [], role="prep")
     if publishes:
-        base_selection(ctx, resolved["holdout"], list(dict.fromkeys(c for c, _ in runs)))
+        base_selection(ctx, resolved["holdout"], list(dict.fromkeys(c for c, _ in runs if c in BASE_OF)))
     rows = rows_of(resolved["meta"], runs, epochs)
     n = len(rows)
     draw_keys = sorted({(r["model_seed"], r["condition"]["rate"]) for r in rows})
@@ -275,14 +282,15 @@ def run(ctx: Ctx, runs: tuple[tuple[str, int], ...], epochs: int = EPOCHS, publi
         [None] * n,
         role="measure",
     )
+    focused = [i for i, r in enumerate(rows) if r["condition"].get("grad_focus")]  # a flat mask has no placement
     selection = ctx.map(
         selection_one,
-        [t["checkpoint"] for t in done],
-        [resolved["holdout"]] * n,
-        [r["label"] for r in rows],
-        [r["condition"] for r in rows],
-        [t.get("kept_checkpoints") for t in done],
-        [tuple(t.get("kept_epochs", ())) for t in done],
+        [done[i]["checkpoint"] for i in focused],
+        [resolved["holdout"]] * len(focused),
+        [rows[i]["label"] for i in focused],
+        [rows[i]["condition"] for i in focused],
+        [done[i].get("kept_checkpoints") for i in focused],
+        [tuple(done[i].get("kept_epochs", ())) for i in focused],
         role="measure",
     )
     return ctx.run(publish, rows, row_draws, done, scored, axes, selection, role="prep")
@@ -290,7 +298,7 @@ def run(ctx: Ctx, runs: tuple[tuple[str, int], ...], epochs: int = EPOCHS, publi
 
 def smoke(ctx: Ctx) -> dict:
     """The gradient focus at one seed for eight epochs, scored but not published."""
-    return run(ctx, (("share-each-mute-r2", SEEDS[0]),), epochs=8, publishes=False)
+    return run(ctx, (("flat-mute-r2", SEEDS[0]),), epochs=8, publishes=False)
 
 
 def upto(step: str) -> tuple[tuple[str, int], ...]:
@@ -298,7 +306,7 @@ def upto(step: str) -> tuple[tuple[str, int], ...]:
     return tuple(r for name in names[: names.index(step) + 1] for r in STEPS[name])
 
 
-STAGE = "share1"
+STAGE = "smoke"
 """Which entry `main` runs: `smoke`, or a step of `STEPS`."""
 
 
