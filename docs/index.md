@@ -810,7 +810,7 @@ D2.3 starts from the low runs of D2.2: under a fixed label draw, a few runs in e
 
     <!-- mini:figures ./m2/update-mask/report.py -->
 
-- [Writer masks: the block-local mask on each block's output projections alone](./m2/writer-mask/report.py)
+- [Update masks on the writers and readers of each block](./m2/writer-mask/report.py)
 
     The block-local backprop mask and its mute of the update-mask experiment, limited to the output projections of each block, with the readers learning from the plain gradient. The op still went onto e₁ at the answers and spill stayed within the D2.2 criterion in four runs of four, with a little less removal than with the whole block masked.
 

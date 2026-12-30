@@ -1,15 +1,15 @@
 # ruff: noqa: B018
-# title: Writer masks: the block-local mask on each block's output projections alone
+# title: Update masks on the writers and readers of each block
 
 # An exploratory study. `experiment.py` beside this script trains and scores the runs; the comparison runs come from
 # the update-mask and mask-push experiments, at the same seeds.
 
 r"""
-# Writer masks: the block-local mask on each block's output projections alone
+# Update masks on the writers and readers of each block
 
 /// tip |
 <!-- lede -->
-We limited the block-local backprop mask and its mute to the writers of each block (the attention and MLP output projections); the readers learned from the plain gradient. The op still went onto $e_1$ at the answers, and spill stayed within the D2.2 criterion in all four runs. A form that masks each writer in one backward pass did about as well, with less on the axis. Lighter weights, or a mask on the readers, moved more of the op onto the axis, but they moved the other ops there too.
+We limited the block-local backprop mask and its mute to the writers of each block (the attention and MLP output projections); the readers learned from the plain gradient. The op still went onto $e_1$ at the answers, and spill stayed within the D2.2 criterion in all four runs. A form that masks each writer in one backward pass did about as well; lighter weights or a light mask on the readers put more of every op on the axis.
 ///
 
 The edit removed a little less than with the whole block masked, and about as much as with the mask and mute on the backprop. The op lay less far along $e_1$ at slice 2, and at slice 3 it spread a little beyond the answers.
@@ -23,7 +23,7 @@ In the [update-mask experiment](/docs/m2/update-mask/report.py), the focused pul
 
 [^stream]: Stream: the residual stream, the running state that each block reads from and adds its output to.
 
-Here the same masks reach only the writers, and the readers learn from the plain gradient, as the earlier blocks do. A mask on the writers alone acts on particular weights, so it is an update mask in the sense of the [method-cost experiment](https://github.com/z0u/sca2/pull/427), which estimated that such a mask might cost about a plain step. The form tested here is not yet that cheap one (see Scope and method), so these runs say whether it localizes, not what it costs.
+Here the same masks reach only the writers, and the readers learn from the plain gradient, as the earlier blocks do. A mask on the writers alone acts on particular weights, so it is an update mask in the sense of the [method-cost experiment](https://github.com/z0u/sca2/pull/427), which estimated that such a mask might cost about a plain step. The form of E1 is not yet that cheap one (see Scope and method), so it says whether masking the writers localizes, not what it costs; E2 tries a form that masks them in one backward pass.
 
 With the readers unmasked, the labelled contexts teach each block to compute whatever helps the task, wherever it can. Only the write onto the stream is held to $e_1$. Does the op still go onto the axis, and does the edit still remove it?
 """
@@ -197,7 +197,7 @@ Block-local backprop mask
 Writer mask
 :   The same, with the masks reaching only the output projections of each block: the attention output and the MLP down-projection. Every other parameter of the block, the readers included, learns from the plain gradient. As with the block-local mask, each block runs twice in the forward pass; here the first copy passes gradient only to the output projections, and the second to everything else.
 
-The mask still acts on the gradient at the block output. In this model, that gradient passes through a normalization before it reaches each output projection, and through the MLP before it reaches the attention output. So this writer mask is not yet the cheap form the method-cost experiment had in mind. These runs test whether masking the writers alone localizes the op; they say nothing about cost.
+The mask still acts on the gradient at the block output. In this model, that gradient passes through a normalization before it reaches each output projection, and through the MLP before it reaches the attention output. So this writer mask is not yet the cheap form the method-cost experiment had in mind. E1 tests whether masking the writers alone localizes the op, and says nothing about cost; the one-pass form of E2 is closer to the cheap one.
 
 The measurements are those of the [masking scout](/docs/m2/masking-scout/report.py). They are taken on the held-out set at the end of training, unless a figure shows them along training.
 
@@ -501,7 +501,7 @@ The writer mask of E1 runs every block twice, so it costs what the block-local m
 
 The _one-pass writer mask_ masks each output projection at its own output, position by position, inside a custom backward rule. The weight takes the masked gradient, and the input of the projection takes the plain one. So the backward pass costs what a plain one does.[^cost]
 
-This mask acts before nGPT normalizes the output and steps the state toward it; the E1 mask acts after. The mute then holds back the part of the gradient that would grow the projection output along $e_1$.
+This mask acts before nGPT[^ngpt] normalizes the output and steps the state toward it; the E1 mask acts after. The mute then holds back the part of the gradient that would grow the projection output along $e_1$.
 
 Within each step, the labelled contexts move to a batch of their own (the split by label of the method-cost experiment), so the focus runs on them alone. The gradients of both batches add up to one update.
 
@@ -558,6 +558,8 @@ In this model, masking what each block writes onto the stream did most of what m
 Lighter weights and a reader mask both put more of the op on the axis, but the other ops followed in both, more than the faint mute held back. A stronger mute beside them is untried.
 
 Four runs at one label rate cannot say whether the drop in removal is real. Two runs a condition in E2 and E3 show trends, not settled differences.
+
+[^ngpt]: nGPT is the transformer variant we train: each block keeps the stream on the unit sphere, normalizing each sublayer output and stepping the state a learned fraction $\alpha$ of the way toward it.
 
 ## References
 
