@@ -1,0 +1,69 @@
+# The gradient routing and SGTM papers, checked against our notes
+
+The masking scout and the [GR comparison plan](./gr-comparison.md) said three things about the two papers from memory: how each test keys its mask, what each paper shows about unlabelled data being drawn into the routed parts, and what a label rate means in each. This note checks them against the papers: gradient routing (Cloud et al. 2024, arXiv 2410.04332v2) and SGTM (Shilov, Cloud et al. 2025, arXiv 2512.05648v1). Section and figure numbers are those of the arXiv versions; values read off a plot say so.
+
+In short, no test in either paper has a concept that no token marks. The closest are the two SGTM tests, which label whole documents and mask the whole of each, and the gridworld test of gradient routing, which labels whole episodes. The unlearning test of gradient routing labels whole stories, but within a labelled story it routes token by token, weighted by how much more often a token appears in forget stories than elsewhere. On our task every token of a `difference` context is as common under the other ops, so that rule would route almost nothing. The gradient routing paper names this as a limitation itself.
+
+## Mask keys in each test
+
+| Test | What is labelled | Where the mask acts within the labelled data | Label rates tried |
+| --- | --- | --- | --- |
+| GR: MNIST autoencoder (§4.1) | the digit class of an image | the whole image | every image |
+| GR: steering scalar (§4.2.1) | the token `_California` | positions predicting `_California` | every occurrence |
+| GR: TinyStories unlearning, ERA (§4.2.2, App. C) | a story containing "tree", "forest" or "woodland" | per token, by a blend set from token frequency (below) | 0 to 1 of forget stories, in steps of 0.1 |
+| GR: virology unlearning (§4.2.3, App. E) | 20 chosen tokens (`_virus`, `RNA`, ...) | those tokens | every occurrence |
+| GR: gridworld oversight (§4.3) | the terminal square reached, when under oversight | the whole episode | oversight 0.1% to 80% |
+| SGTM: bilingual TinyStories (§4) | a Spanish story | the whole story (each story is one training example) | 0% to 100% of forget stories unlabelled |
+| SGTM: Wikipedia biology (§5) | an article that a topic classifier calls biology | the whole article | the classifier labels, with no added errors |
+
+The first, second and fourth tests key the mask to something visible in each input: a class, or a token. In the steering test the routed concept grew beyond the token: the readout vectors nearest the routed axis were `_Oregon`, `_Sacramento` and other California-related tokens that were never routed.
+
+The ERA mask in the TinyStories test is a blend, for each token, of the full mask (weight −0.75 on the original MLP neurons of blocks 0 to 4) and no mask at all. The blend weight comes from the relative frequency of the token in forget and retain stories, biased toward retain. So `_tree` gets the full mask, `_bird` less than half of it (mask weight 0.585, where 0 is the full mask and 1 none), and `_mom` and `_the` almost none (Table 3). The label decides which stories are masked; token frequency decides where in a story the mask falls. The forget set is itself defined by keywords, so the topic is marked by tokens there.
+
+In the gridworld test the label covers a whole sequence, and the mask covers every step of it. The policy sees the grid, so the square types are in its input.
+
+The SGTM tests also mask whole documents. Labels are given per example (§3), each story is one training example (Appendix I), and the Wikipedia labels are per article; a labelled example updates only the set-aside parameters, at every token. The paper does not say how articles longer or shorter than the window are split or packed. Spanish is marked by almost every token: the paper notes that the forget data has many tokens the retain data lacks, and for that reason it lets both kinds of data update the embedding table in this test, against its default. Biology is a topic, marked by vocabulary rather than any one token.
+
+The gradient routing paper names the gap our task falls into (§5, Limitations (b)): "we route gradients on a token-by-token basis, ignoring neighboring tokens. This naive strategy is surprisingly effective. However, it is plausible that contextual information will be critical in some problems, necessitating routing strategies that depend on entire sequences." The SGTM paper routes entire sequences, but does not test a concept that its tokens leave unmarked.
+
+## Absorption of unlabelled data
+
+The gradient routing paper proposes absorption in its Discussion (§5): routing a part of the data creates features that the model then uses on related data that was not routed, so those features are not learned elsewhere. It cites the unlearning test, with an independent random part of the forget stories labelled, and the steering, virology and gridworld tests, where the routed data is a narrow slice of the concept. It reports that the effect did not hold for DEMix, where the forget expert trains only on labelled data. The evidence at low label rates is:
+
+- TinyStories unlearning (Figure 7): ERA raised the forget loss more than data filtering at every proportion below 1, but at 0.1 the rise is small (about 0.02, read off the plot), against about 0.33 at full labels.
+- Gridworld: the routed policy reached nontrivial return at 1% oversight, and at 5% it matched baselines given six times more.
+
+The SGTM paper adds two measurements on bilingual TinyStories:
+
+- Forget loss against the share of forget stories left unlabelled (Figure 3), at 0, 0.2, 0.5, 1, 2, 5, 10, 20, 50 and 100%. SGTM kept a forget loss near that of a perfect filter up to about 20% unlabelled, kept part of it at 50%, and none at 100% (read off the plot). Its gradient routing baseline fell off sooner, and data filtering much sooner.
+- Leakage (Figure 5): how many forget tokens a normally trained model would need to reach the same forget loss, as a share of the unlabelled forget tokens. For the 64M model it stays between 0.005 and 0.02 up to 40% unlabelled and rises to about 0.25 at 80% (read off the plot). Smaller models leak more.
+
+It also shows that in a model trained with SGTM, unlabelled forget examples have larger gradients on the set-aside parameters than unlabelled retain examples do (Figure 4b), which it takes as the mechanism. Its related work says that gradient routing and a post-training method (REM) "demonstrate robustness to discovery rates as low as 50%".
+
+So neither paper shows absorption at a label rate as low as ours. The lowest rates with a clear effect are 1% oversight in the gridworld, where the label covers a whole episode, and 20% to 50% of forget stories labelled in the language test. Our scout saw SGTM absorb at 1 label in 2, which is within the range of the paper, and saw the backprop mask lose removal at 1 in 10 and 1 in 50, which neither paper tried with a document-level label.
+
+## Label rates in each paper
+
+Our label rate is the share of `difference` contexts that have a label; an unlabelled one trains as normal. Both papers use the same idea for their forget labels, under other names:
+
+- Gradient routing, unlearning: "proportion of forget stories labeled". An unlabelled forget story is treated as retain, so it trains as normal. Our 1 in 2 is 0.5 there, and 1 in 10 is 0.1, the lowest nonzero point.
+- Gradient routing, gridworld: the oversight level, the chance that each terminal square is under oversight. An episode is labelled when the square it ends on is. The policy also sees which squares are under oversight, which has no counterpart on our task.
+- SGTM: "% undiscovered", the share of forget data left unlabelled, or the false negative rate of a classifier. Our 1 in 2 is 50% undiscovered, 1 in 10 is 90% and 1 in 50 is 98%. The paper tested 50% and 100%, and nothing between.
+
+SGTM has a second kind of label, on retain data: 25% of the English stories, and 10% of the non-biology articles. In its sweep over classifier errors (Appendix D), false positives put retain stories into the forget set, and the retain labels stay correct at 10% of the retain data throughout. So the paper tested wrong forget labels both ways, and no wrong retain labels.
+
+The SGTM paper also compares its method with "Gradient Routing", which it describes as zero masks on activation gradients in a subset of layers (Appendix A). That is the ERA form with zeros in place of the −0.75 weight; the paper does not say whether it kept the per-token blend.
+
+## Changes to our documents
+
+- The masking scout said that the unlearning test of gradient routing and both tests of SGTM label whole documents and mask the whole document. That holds for SGTM. ERA labels whole stories but masks per token by frequency, a rule that would route almost nothing on our task.
+- The plan said SGTM was tested with up to 40% of forget data unlabelled, and that 1 in 2 is near the edge of that range. The leakage measure stops at 80% unlabelled, and the forget loss was measured at 50% and 100%; 1 in 2 is a rate the paper tried, where SGTM kept part of its removal. Our 1 in 10 and 1 in 50 lie between its last two points.
+- The plan said the paper sweeps only the forget labels. That holds.
+
+## References
+
+Cloud et al. 2024
+:   [Gradient routing: masking gradients to localize computation in neural networks](https://arxiv.org/abs/2410.04332).
+
+Shilov, Cloud et al. 2025
+:   [Beyond data filtering: knowledge localization for capability removal in LLMs](https://arxiv.org/abs/2512.05648).

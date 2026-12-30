@@ -757,12 +757,14 @@ _table_caption = f"""
 model with the set-aside parts switched off. Task is the mean over the six other ops. {spread_key("seeds", "A stored row gives")}
 """
 
+# REVIEW: "near the edge of the range the paper tested" was wrong: SGTM Figure 3 tests 0.2% to 100% unlabelled,
+# including 50%. Verify against docs/m2/d2.3/routing-papers.md.
 rf"""
 ## SGTM as published, at 1 in 2 labels (E1)
 
 *Uses: SGTM (an update mask onto set-aside parts). No anchor terms. Labels at 1 in 2, and on every context.*
 
-Does SGTM, set up as its paper describes and scaled to our model, localize `difference` here? We started generous, with a label on one `difference` context in two (about {_n_lab:,} of {N_DIFF:,}). That is near the edge of the range the paper tested. One more run labelled every `difference` context, to show what the method does when no label is missing.
+Does SGTM, set up as its paper describes and scaled to our model, localize `difference` here? We started generous, with a label on one `difference` context in two (about {_n_lab:,} of {N_DIFF:,}). The paper tested this rate (half of the forget data unlabelled), and SGTM kept part of its removal there. One more run labelled every `difference` context, to show what the method does when no label is missing.
 
 {curves_figure(E1, "e1")}
 
@@ -2699,6 +2701,9 @@ The step at epoch 64 did about as well as the slow sharpening in two runs and le
 
 # REVIEW: "nothing in these runs keeps the other ops off the axis" is now about E12 to E16. The hybrid of E3 and E4 and
 # every run of E5 to E7 have the anti term. The label rate joined the list of possible reasons for the spill.
+# REVIEW: the paragraph on a position rule now rests on a check of the papers (docs/m2/d2.3/routing-papers.md),
+# not memory. The ERA unlearning test masks per token by frequency within a labelled story, not the whole story;
+# SGTM masks whole documents. Verify: GR paper App. C and Table 3; SGTM §3 and App. I (each story is one training example).
 rf"""
 ## Discussion
 
@@ -2706,7 +2711,7 @@ This study looked for a good setup of the masking methods on our task, ahead of 
 
 For gradient routing, the choice of sites for the mask made the largest difference we saw. A uniform backprop mask over the whole of a labelled context removed `difference` and damaged the other ops (E2). The same mask at the example answers alone removed `difference` at a small cost to the other ops (E8). The later runs mostly agreed: under the signed focus, removal followed where the mask ended (E14, E15). Spill depended on more than the sites. Runs with the mask at the answers still spilled heavily when a token embedding latched (E12, E13) or when the mask arrived late (E16).
 
-On this task a latent concept called for a rule for where to mask. No token marks `difference`; the model infers it from the examples. In several tests of the gradient routing paper, as we understand them, the mask is keyed to something visible in the data, such as a class or a set of tokens, so the question does not come up there. Its unlearning test and both tests of SGTM label whole documents. That is closer to our case, since no one token marks a topic. There the mask covers the document, and on our task a mask over the whole context cost the other ops. We have not yet checked this against the papers line by line.
+On this task a latent concept called for a rule for where to mask. No token marks `difference`; the model infers it from the examples. In most tests of the gradient routing paper the mask is keyed to something visible in the data, such as a class or a set of tokens, so the question does not come up there. Its unlearning test labels whole stories, but within a labelled story it masks each token by how much more often that token appears in forget stories, so the mask falls on topic words; on our task every token is as common under the other ops, and that rule would mask almost nothing. Both tests of SGTM label whole documents and mask the whole of each, which is closer to our case, and on our task a mask over the whole context cost the other ops. The gradient routing paper names routing by context, in place of token by token, as an open problem.
 
 Our rule is the focus: the strength of the mask at each position and slice is set by how far that state already lies along the axis, with no knowledge of the layout of a line. It came close to the oracle in four runs of four, at the seeds where it was developed, once three things were added (E12 to E15): the embedding table held off the axis, a focus on the magnitude of the alignment, and a focus that sharpens slowly. So the arm we would take into a comparison is gradient routing adapted to a latent concept, and its results are in part results about these additions.
 
