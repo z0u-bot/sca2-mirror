@@ -283,7 +283,7 @@ If the D2.3 methods all localized about as well, the cost of a training step cou
 (d) hybrids of the terms with a mask.
 The difference between (b) and (c) sets most of the cost below.
 
-The [update-mask](#ref-update-mask) experiment has a block-local mask, which masks the gradient at each block output for the weights of that block alone. We count it as a backprop mask, since it acts on the gradient at the states.
+The [update-mask](#ref-update-mask) experiment has a block-local mask, which masks the gradient at each block output for the weights of that block alone. We count it as a backprop mask, since it acts on the gradient at the states. On its way back through the block, the masked gradient reaches every weight in it, the readers of attention and the MLP included, though the mask targets only the block output.
 
 Some methods run the model forward or backward more than once per step, so we count the work of each step analytically, from the compiled program, as well as timing it.
 
@@ -561,9 +561,9 @@ Most of that extra cost comes from how the steps are built. On split batches it 
 
 The focused mask acts only on the way back, so its focus could come from the states of the training forward pass, which are known before the backward pass starts.
 
-Attention stays within a context, so each weight gradient is a sum over contexts. One backward pass could keep two sums at each weight, one over the labelled contexts and one over the rest, giving both parts of an update mask. The only extra work would be a second weight gradient on the weights the mask touches. That second gradient also needs memory while the pass runs, as much as those weights take. This is less than the optimizer already keeps: two running averages for every weight.
+Attention stays within a context, so each weight gradient is a sum over contexts. One backward pass could keep two sums at each weight, one over the labelled contexts and one over the rest, giving both parts of an update mask. The only extra work would be a second weight gradient on the weights the mask touches. That second gradient also needs memory while the pass runs, as much as those weights take. This is less than the optimizer already keeps: the runs train with AdamW, which holds two running averages for every weight (of its gradient and of the square of its gradient).
 
-The block-local backprop mask would keep about one extra pass, because it sends two different gradients back through each block. A custom optimizer would not help, since it sees only the finished weight gradients. The masked gradients of the weights inside a block need their own pass back through it. The output matrix of each block is the exception: its gradient comes straight from the gradient at the block output, so a mask there acts on weights, as an update mask does.
+The block-local backprop mask would still need about one extra pass, even on split batches, because it sends two different gradients back through each block. A custom optimizer would not help, since it sees only the finished weight gradients. The masked gradients of the weights inside a block need their own pass back through it. The output matrix of each block is the exception: its gradient comes straight from the gradient at the block output, so a mask there acts on weights, as an update mask does.
 
 A block-local mask limited to those matrices would cost a plain step on split batches. We have not tested whether it would localize as well.
 
