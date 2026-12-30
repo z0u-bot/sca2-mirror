@@ -1,7 +1,8 @@
 ---
-status: open
+status: done
 tags: [D2.2, D2.3, anchoring, intervention]
 opened: 2026-11-05
+closed: 2026-12-29
 ---
 # Route the reader's learning on `difference` contexts through e₁
 
@@ -17,6 +18,6 @@ From the same review as [anchor-the-not-difference-end-of-the-arc](./anchor-the-
 
 **2026-11-26, D2.2 wrap-up** — Tagged D2.3: the D2.2 post names reader affinity for e₁ as the first piece of the circuit design for the verification task.
 
-## Notes
-
 **2026-12-02, fixed-draw thread** — Next up after the [fixed-draw report](/docs/m2/fixed-draw/report.py), which closed the writer-side levers under a fixed draw. First iteration planned: GR on e₁ alone (masking-scout `gr-e1`) and a hybrid (the anchor terms plus the pull mask on the labelled contexts' gradient at slices 1 to 3), two seeds each, scored with the fixed-draw measurements. An edit term in the loss stays set aside (see make-the-reader-depend-on-e1).
+
+**2026-12-29, housekeeping** — Closed: the [masking-scout experiment](/docs/m2/masking-scout/report.py) ran this as its reader mask (E6, E7), with the task loss on labelled contexts updating the reader input weights of blocks 1 to 3 only where they read e₁. At 1 label in 50 on top of the anchor, every one of eighteen runs ended with most of `difference` removed, where three of the ten stored anchor runs ended low. Zeroing the e₁ columns of the reader input weights (E11) removed about as much as the full edit, so the readers took nearly all of the op from e₁. The off-axis evidence at the example answers did not change (E10), and a few runs spilled more than the anchor, with anti weights tuned without the mask.
