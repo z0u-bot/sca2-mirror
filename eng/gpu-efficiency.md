@@ -42,7 +42,7 @@ That's about 4.5× less wall time per task. Scoring was 477 GPU-minutes of ex-2.
 
 Old and new code agree on the GPU to float32 rounding (largest absolute difference 6e-6 over about 10,000 scalars per run), and so does the *same* code run in two containers: in two of the four runs, the old code alone gave results that differed at that level. So the scoring pass is reproducible across GPU containers to rounding and not to the bit, even with the deterministic flags, which means a re-run can change the content hash of a score artifact. In ex-2.2.x the step downstream of the scores is `publish_results`, a CPU task, so a re-run that moves a hash costs one cheap re-publish; a step that feeds scores into more GPU work would pay more.
 
-## What we measured: the split step (2026-12-30)
+## Split step timings (2026-12-30)
 
 A split step (`sca.routing.make_split_routed_step`) trains on a batch whose labelled contexts have been moved to a microbatch of their own. It first ran the two microbatches as two programs: the unlabelled windows forward and backward, then the labelled contexts forward for the focus of the mask, forward again, and backward. The labelled microbatch holds a tenth of the tokens, but at our width a pass costs about the same whatever its size, so it added about 0.8 ms to a 1.8 ms plain step.
 
