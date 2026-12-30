@@ -243,7 +243,7 @@ def sites_draw(data: dict, alt_text: str, name: str) -> str:
             **Where along a context the states lie along $e_1$, at the end of training.** One column per condition
             and one row per slice, the last slice at the top. Along each panel, the 24 positions of a held-out
             context: four equations of first operand, `?`, second operand, `=`, answer and separator, with the
-            answers marked. The size of the alignment with $e_1$ at each position, averaged over held-out
+            answers marked. The height is the size of the alignment with $e_1$, $|\\alpha|$, averaged over held-out
             `difference` contexts (red circles) or over contexts of the six other ops (blue squares): the thick line
             is the median over runs, the hairlines are the runs.
         """,
@@ -365,11 +365,11 @@ f"""
 
 In the table, the model learned every op about as well as with the base focus, and the edit took nothing from the other ops. From `difference` it took a fifth to a third net of the edit along other axes (under half before that): more than on plain training, far less than with the base focus.
 
-At the end of training, the `difference` states lie less than a tenth of the way along $e_1$ at every slice, against about a quarter at slice 2 in the base runs. Two seeds are few, but both runs fall far from the base and agree, so we did not run the other two. The figure shows the alignment position by position.
+At the end of training, the `difference` states lie less than a tenth of the way along $e_1$ at every slice, against about a quarter at slice 2 in the base runs. Two seeds are few, but both runs fall far from the base and agree, so we did not run the other two. In the figure, the `difference` peaks at the answers stay low at every slice under the gradient focus.
 
 {sites_draw(sites_data(at_seeds(BASE_RUNS) + GRAD_RUNS), _size_sites_alt, "size")}
 
-The figure shows where the focus put the whole mask: by role in the top row, where the `=` line is at the top, and by slice in the bottom row, where the two columns part.
+The next figure shows where the focus put the whole mask: by role in the top row, where the `=` line is at the top, and by slice in the bottom row, where the two columns part.
 
 {placement_draw(placement_data(), _placement_alt)}
 
@@ -426,7 +426,7 @@ By position, the two focuses leave the states in much the same shape: `differenc
 
 {sites_draw(sites_data(at_seeds(SHARE_BASE_RUNS) + SHARE_RUNS), _share_sites_alt, "share")}
 
-The figure shows which role the leader is at, over training. Early on, the leaders are spread over every role. From epoch 16 or 32 they gather at the answers, both in training and when the focus is measured on the base checkpoints. On the base checkpoints they stay there (slice 3 arrives last); in training they drift partly off the answers after epoch 64, toward the operands and `=`, most at slice 3.
+The next figure shows which role the leader is at, over training. Early on, the leaders are spread over every role. From epoch 16 or 32 they gather at the answers, both in training and when the focus is measured on the base checkpoints. On the base checkpoints they stay there (slice 3 arrives last); in training they drift partly off the answers after epoch 64, toward the operands and `=`, most at slice 3.
 
 {placement_draw(share_placement_data(), _share_alt, _share_caption, "grad-focus-share-placement")}
 
