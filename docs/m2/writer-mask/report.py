@@ -543,7 +543,7 @@ Masking only the writers was enough to place the op on $e_1$ in these runs, at a
 
 In this model, masking what each block writes onto the stream did most of what masking the whole block did. That favors gradient routing as an update mask on a few weights, the shape that the method-cost experiment found might cost about a plain step. The form here still masks the gradient at the block output, though. The cheap form would mask it at each output projection itself, inside the normalization of each block, and that may change the result.
 
-The one-pass form (E2) gives up a little of the E1 alignment and keeps its removal and spill, at about the cost of a plain step. The two forms differ mostly at the attention writer, whose gradient in E1 passes through the MLP of its block before the mask. Lighter weights and a reader mask both put more of the op on the axis, but the other ops followed in both, more than the faint mute held back; a stronger mute beside them is untried.
+The one-pass form (E2) gives up a little of the E1 alignment and keeps its removal and spill, at about the cost of a plain step. Masked after the step, the one-pass form differs from E1 only at the attention writer, whose gradient in E1 passes through the MLP of its block before the mask, and it lay between the two on the axis. Lighter weights and a reader mask both put more of the op on the axis, but the other ops followed in both, more than the faint mute held back; a stronger mute beside them is untried.
 
 Four runs at one label rate cannot say whether the drop in removal is real. Two runs a condition in E2 and E3 show trends, not settled differences.
 
