@@ -10,10 +10,10 @@ r"""
 
 /// tip |
 <!-- lede -->
-We focused the update mask by the size of the task gradient at each state, in place of how far the state leans along $e_1$. In both runs the focus put the whole mask on an `=` state at every checkpoint, mostly at slice 1 and mostly in the first example.
-
-Little of the op went onto $e_1$: the edit removed a fifth to a third of `difference`, where the base removes most of it. Spill stayed near zero, and the model learned about as well as with the base focus. Two runs don't say which of three things accounts for the low removal: the position, the slice, or masking only one state per context.
+We focused the update mask by the size of the task gradient at each state, in place of how far the state leans along $e_1$. It put the whole mask on an `=` state, and little of the op went onto $e_1$.
 ///
+
+In both runs the focus chose an `=` state at every checkpoint, mostly at slice 1 and most often in the first example. The edit removed a fifth to a third of `difference`, where the base removes most of it. Spill stayed near zero, and the model learned about as well as with the base focus. Two runs don't say which of three things accounts for the low removal: the position, the slice, or masking only one state per context.
 
 The best mask so far, from the [update-mask experiment](/docs/m2/update-mask/report.py), decides where to act on a labelled `difference` context from how far each state already lies along $e_1$. Here the state with the largest task gradient gets the whole mask instead. This focus needs no existing lean to start from, and we hoped it would find the states the answer depends on.
 """
@@ -228,9 +228,13 @@ f"""
 
 {end_table(_table_caption)}
 
-The model learned every op about as well as with the base focus, and the edit took nothing from the other ops. From `difference` it took a fifth to a third net of the edit along other axes (under half before that): more than on plain training, far less than with the base focus.
+<!-- No figure beside the table: three conditions and four measurements, with the removal column the only one that differs much. -->
 
-At the end of training, the `difference` states lie less than a tenth of the way along $e_1$ at every slice, against about a quarter at slice 2 in the base runs. Two seeds are few, but the gap from the base is wide and both runs agree, so we did not run the other two.
+In the table, the model learned every op about as well as with the base focus, and the edit took nothing from the other ops. From `difference` it took a fifth to a third net of the edit along other axes (under half before that): more than on plain training, far less than with the base focus.
+
+At the end of training, the `difference` states lie less than a tenth of the way along $e_1$ at every slice, against about a quarter at slice 2 in the base runs. Two seeds are few, but both runs fall far from the base and agree, so we did not run the other two.
+
+The figure shows where the focus put the whole mask: by role in the top row, where the `=` line sits at the top, and by slice in the bottom row, where the two columns part.
 
 {placement_draw(placement_data(), _placement_alt)}
 
