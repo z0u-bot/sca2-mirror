@@ -16,7 +16,7 @@ We chose where the update mask acts from the task gradient at each state, rather
 The best mask so far, from the [update-mask experiment](/docs/m2/update-mask/report.py), picks where to act on a labelled `difference` context by how far each state already lies along $e_1$. The task gradient needs no existing lean to start from, and we hoped it would find the states the answer depends on.
 
 Focus
-:   The rule that sets how strongly the mask acts at each state of a labelled context. The state with the highest score, the leader, gets the whole mask, and the others get a share that shrinks with their score.
+:   The rule that sets how strongly the mask acts at each state of a labelled context. The state with the highest score, the leader, gets the whole mask, and the others get less, the lower their score.
 
 Size focus
 :   A focus that scores each state by the size of the task gradient arriving at it, with the leader taken over every position and slice of the context (E1).
@@ -25,7 +25,7 @@ Share focus
 :   A focus that scores each state by the size of the task gradient along $e_1$ over the size of the rest, with a leader at each slice (E2).
 
 Flat mask
-:   The mask with no focus: the same strength at every position and slice of a labelled context.
+:   The mask with no focus: full strength at every position of a labelled context, at slices 1 to 3 (E2).
 
 Under the size focus, the mask went to an `=` state at every checkpoint in both runs. That state was mostly at slice 1, and most often in the first example. The edit removed a fifth to a third of `difference`, where the base removes most of it. Spill stayed near zero, and the model learned about as well as with the base focus. With two runs we can't tell whether the position, the slice, or masking only one state per context accounts for the low removal.
 
