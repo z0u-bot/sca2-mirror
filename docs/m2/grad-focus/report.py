@@ -29,7 +29,9 @@ Flat mask
 
 Under the size focus, the mask went to an `=` state at every checkpoint in both runs. That state was mostly at slice 1, and most often in the first example. The edit removed a fifth to a third of `difference`, where the base removes most of it. Spill stayed near zero, and the model learned about as well as with the base focus. With two runs we can't tell whether the position, the slice, or masking only one state per context accounts for the low removal.
 
-Under the share focus, the edit removed 0.69 and 0.81 of `difference`, against 0.82 and 0.88 for its base at the same seeds. One of the two runs spilled past the D2.2 criterion. We also tried the same mask with no focus, at full strength and at 0.3, about the mean strength the share focus gives a state. At full strength the model learned slowly and an edit along any axis removed most of `difference`. At 0.3 it learned as fast as the focused runs, but one run spilled 0.24 and the other kept little removal net of the other axes. So the focus seems to matter most for how selective the edit is. The share focus also starts without a lean, so more seeds may be worth running.
+Under the share focus, the edit removed 0.69 and 0.81 of `difference`, against 0.82 and 0.88 for its base at the same seeds. One of the two runs spilled past the D2.2 criterion.
+
+We also tried the same mask with no focus, at two strengths. The first was full strength. The second was 0.3, about the mean strength the share focus gives a state. At full strength the model learned slowly, and an edit along any axis removed most of `difference`. At 0.3 it learned as fast as the focused runs. But one run spilled 0.24, and the other kept little removal once the edits along other axes were netted out. So the focus seems to matter most for how selective the edit is. The share focus also needs no lean along $e_1$ to start from, so more seeds may be worth running.
 """
 
 # %%
@@ -533,7 +535,7 @@ At the end of training, the `difference` states lie less than a tenth of the way
 
 {sites_draw(sites_data(at_seeds(BASE_RUNS) + GRAD_RUNS), _size_sites_alt, "size")}
 
-The next figure follows the same runs through training, with the schedules underneath. Both conditions share every schedule. Under the gradient focus the edit took a third to a half of `difference` from about epoch 20 on, and no more by the end. The dots show how little mask the focus gave: averaged over the states of a labelled context, about 0.1 at epoch 32 and about 0.03 from epoch 64, since one state of the 69 leads and the others get little.
+The next figure follows the same runs through training, with the schedules underneath. Both conditions share every schedule. Under the gradient focus the edit took a third to a half of `difference` from about epoch 20 on, and no more by the end. The dots show how little mask the focus gave. Averaged over the states of a labelled context, it was about 0.1 at epoch 32 and about 0.03 from epoch 64. One state of the 69 leads, and the others get little.
 
 {curves_draw(curves_data(at_seeds(BASE_RUNS) + GRAD_RUNS), "size", _size_curves_alt)}
 
@@ -606,15 +608,15 @@ It runs in the cheap form, which picks a leader (the state that gets the whole m
 
 The edit removed most of `difference`, a little less than with the base focus at the same seeds. In the run with seed 900 it also took 0.03 from another op, past the criterion; the other run took nothing. Both runs learned `difference` and the other ops about as well as the base.
 
-How much does the focus do? To find out, we also trained the base with no focus at all. The mask acted at full strength on every position of a labelled context, at slices 1 to 3. The update mask, mute, clean table and split batches stayed the same. By the end of training the share focus gives each state about 0.3 of the mask on average, so the flat mask acts about three times as strongly in total. So we also ran the flat mask at 0.3 of full strength, which matches the share focus in total but spreads it evenly.
+How much does the focus do? To find out, we also trained the base with no focus at all. The mask acted at full strength on every position of a labelled context, at slices 1 to 3. The update mask, mute, clean table and split batches stayed the same. By the end of training the share focus gives each state about 0.3 of the mask on average, so the flat mask acts about three times as strongly in total. We therefore also ran the flat mask at 0.3 of full strength. It matches the share focus in total but spreads the mask evenly.
 
-Both unfocused runs learned every op more slowly and ended lower: `difference` near 0.6, where the focused runs reach about 0.7. The $e_1$ edit took nearly all of `difference`. But an edit along any other axis took two-thirds or more of it too, along with much of the other ops. So little removal is left net of the edits along other axes (last row of the table). The spill came out negative, which means the $e_1$ edit cost the other ops less than a typical axis did. The masking scout found the same fragility with its fixed masks over whole contexts (E2 of the masking scout). So at full strength the flat mask costs learning and leaves the model fragile.
+Both unfocused runs learned every op more slowly and ended lower: `difference` near 0.6, where the focused runs reach about 0.7. The $e_1$ edit took nearly all of `difference`. But an edit along any other axis took two-thirds or more of it too, along with much of the other ops. So once the edits along other axes are netted out, little removal is left (last row of the table). The spill came out negative, which means the $e_1$ edit cost the other ops less than a typical axis did. The masking scout found the same fragility with its fixed masks over whole contexts (E2 of the masking scout). So at full strength the flat mask costs learning and leaves the model fragile.
 
 At 0.3, both flat runs learned every op as fast as the controls, and the $e_1$ edit took all of `difference`. But the edit along other axes took a third of it in one run and over two-thirds in the other, so net removal was 0.68 and 0.29. The run with seed 900 spilled 0.24. In the next figure, the edited curve for the other ops parts from the trained one after epoch 200 in both runs, and falls furthest at seed 900. With the share focus, the edited curve stays close to the trained one throughout. So with the amount of mask matched, the focus still seems to make the edit more selective, though two runs per condition are few.
 
 {curves_draw(curves_data(at_seeds(SHARE_BASE_RUNS) + SHARE_RUNS + FLAT_RUNS + FLAT03_RUNS), "share", _share_curves_alt)}
 
-By position (next figure, two right columns for no focus), the two focuses leave the states in much the same shape: `difference` lies along $e_1$ at the answers and hardly anywhere else. Without a focus, at either strength, `difference` also lies along $e_1$ at other positions, up to about 0.2 at slices 2 and 3. And at slice 2, the other ops lie along $e_1$ at the answers about as far as `difference` does at the focused answers.
+The next figure shows the states by position; its two right columns have no focus. The two focuses leave the states in much the same shape: `difference` lies along $e_1$ at the answers and hardly anywhere else. Without a focus, at either strength, `difference` also lies along $e_1$ at other positions, up to about 0.2 at slices 2 and 3. And at slice 2, the other ops lie along $e_1$ at the answers about as far as `difference` does at the focused answers under the full-strength mask, and a little less at 0.3.
 
 The share focus differs from the base focus in two smaller ways. The answers lie a little further along $e_1$ at slices 3 and 4. And at slice 1 the other ops lie as far along $e_1$ as `difference` does, at about a tenth; with the base focus they lie about half as far.
 
@@ -644,7 +646,7 @@ The share focus scores each state by $|g_1| / \lVert g_{\perp} \rVert$, the size
 
 We also measured a focus on $|g_1|$ alone on the base checkpoints. Like the size, it led at the `=` states, so we did not train it.
 
-The weights are the same in every condition unless stated. The mask strength at the leading state ramps in from near zero to 1 over the first 40 epochs and stays at 1 to the end; the focus gives the other states less. The weaker flat mask ramps to 0.3 instead. The mute weights hold for the whole run: 0.02, 0.015, 0.01 and 0.005 on blocks 1 to 4. The figures of training show these schedules under the curves.
+The weights are the same in every condition unless stated. The mask strength at the leading state ramps from near zero to 1 over the first 40 epochs, then stays at 1 to the end. The focus gives the other states less. The weaker flat mask ramps to 0.3 instead. The mute weights hold for the whole run: 0.02, 0.015, 0.01 and 0.005 on blocks 1 to 4. The figures of training show these schedules under the curves.
 
 Everything else, seeds included, is the base condition of each focus. Both conditions kept checkpoints along training, so the gradient focus could also be measured on the base runs without training.
 
