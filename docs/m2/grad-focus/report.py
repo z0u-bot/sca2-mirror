@@ -33,7 +33,7 @@ import numpy as np
 import experiment as ex
 from mini.lit import memo, stop
 from mini.store import project_store
-from mini.vis import figure_html, light_dark, spread, themed
+from mini.vis import figure_html, light_dark, smooth_step, spread, themed
 
 um, ms = ex.um, ex.ms
 
@@ -209,6 +209,81 @@ def share_placement_data() -> dict:
     }
 
 
+def at_seeds(labels: list[str]) -> list[str]:
+    return [lab for lab in labels if RUNS[lab]["model_seed"] in SEEDS]
+
+
+def sites_data(labels: list[str]) -> dict:
+    """The size of the alignment with e₁ at every position of a held-out context at the end of training, by slice,
+    as in the update-mask report.
+    """
+
+    def last(lab: str, series: str) -> dict:
+        a = np.abs(np.asarray(RUNS[lab]["traj"][series], float))[-1]  # (slices, positions)
+        return {s: a[s].tolist() for s in (1, 2, 3, 4)}
+
+    return {
+        "slices": [1, 2, 3, 4],
+        "roles": ["x", "?", "y", "=", "ans", "⏎"],
+        "runs": [
+            {"name": SHOWN[RUNS[lab]["kind"]], "diff": last(lab, "alpha_anchored"), "other": last(lab, "alpha_other")}
+            for lab in labels
+        ],
+    }
+
+
+@memo
+def sites_draw(data: dict, alt_text: str, name: str) -> str:
+    """The alignment by position at the end of training: one row per slice, one column per condition."""
+
+    @themed(
+        name=f"grad-focus-{name}-sites",
+        alt_text=alt_text,
+        caption="""
+            **Where along a context the states lie along $e_1$, at the end of training.** One column per condition
+            and one row per slice, the last slice at the top. Along each panel, the 24 positions of a held-out
+            context: four equations of first operand, `?`, second operand, `=`, answer and separator, with the
+            answers marked. The size of the alignment with $e_1$ at each position, averaged over held-out
+            `difference` contexts (red circles) or over contexts of the six other ops (blue squares): the thick line
+            is the median over runs, the hairlines are the runs.
+        """,
+    )
+    def _plot() -> plt.Figure:
+        ink_diff, ink_other = light_dark("#b2182b", "#ff8f8f"), light_dark("#2166ac", "#7fb2f0")
+        slices = data["slices"][::-1]  # deepest at the top, as in earlier reports
+        names = list(dict.fromkeys(r["name"] for r in data["runs"]))
+        n_pos = len(data["runs"][0]["diff"][slices[0]])
+        x = np.arange(n_pos)
+        answers = [k for k in x if data["roles"][k % len(data["roles"])] == "ans"]
+        top = 1.05 * max(max(max(r[key][s]) for s in slices) for r in data["runs"] for key in ("diff", "other"))
+        fig, axes = plt.subplots(
+            len(slices), len(names), figsize=(max(2.6 * len(names), 5.2), 0.85 * len(slices) + 0.6),
+            layout="constrained", sharex=True, sharey=True, squeeze=False,
+        )  # fmt: skip
+        for j, cname in enumerate(names):
+            runs = [r for r in data["runs"] if r["name"] == cname]
+            for i, s in enumerate(slices):
+                ax = axes[i, j]
+                for key, ink, mark, z in (("other", ink_other, "s", 2), ("diff", ink_diff, "o", 3)):
+                    for run in runs:
+                        smooth_step(ax, x, run[key][s], ramp=0.6, color=ink, lw=0.35, alpha=0.6, zorder=z)
+                    median = np.median([run[key][s] for run in runs], axis=0)
+                    smooth_step(ax, x, median, ramp=0.6, color=ink, lw=1.4, zorder=z + 2)
+                    ax.plot(x, median, mark, ms=2.2, color=ink, zorder=z + 2)
+                ax.set_xlim(-0.5, n_pos - 0.5)
+                ax.set_ylim(0, top)
+                ax.set_yticks([0, 0.2, 0.4] if top > 0.4 else [0, 0.2])
+                ax.set_xticks(answers, ["ans"] * len(answers))
+                ax.tick_params(labelsize=5)
+                if i == 0:
+                    ax.set_title(f"{cname} ({len(runs)} runs)", fontsize=7)
+                if j == 0:
+                    ax.set_ylabel(f"slice {s}\n|α|", fontsize=6)
+        return fig
+
+    return _plot()
+
+
 ROLE_INKS = ("#8c6d31", "#7b4173", "#bd9e39", "#b2182b", "#2166ac", "#636363")
 ROLE_MARKS = ("o", "v", "s", "D", "^", "P")
 SLICE_MARKS = ("o", "s", "^")
@@ -268,6 +343,12 @@ _table_caption = """
     away, net of the same edit along other axes. Spill: the largest net drop on another op; the D2.2 criterion is 0.02.
 """
 
+_size_sites_alt = (
+    "Line charts by position, one row per slice (4 at the top) and two columns: the |α| focus and the size focus."
+    " With the |α| focus, difference peaks at every answer, highest at slice 2 (about 0.2) and lowest at slice 1"
+    " (about 0.05), near zero between them; the other ops stay low. With the size focus every line stays below"
+    " about 0.05 at every slice."
+)
 _placement_alt = (
     "Two columns of line charts over epochs 4 to 400 on a log axis. Top row, share of contexts with the whole mask"
     " at each role: in both columns the `=` line is at 1 throughout and every other role near 0. Bottom row, share"
@@ -284,7 +365,9 @@ f"""
 
 In the table, the model learned every op about as well as with the base focus, and the edit took nothing from the other ops. From `difference` it took a fifth to a third net of the edit along other axes (under half before that): more than on plain training, far less than with the base focus.
 
-At the end of training, the `difference` states lie less than a tenth of the way along $e_1$ at every slice, against about a quarter at slice 2 in the base runs. Two seeds are few, but both runs fall far from the base and agree, so we did not run the other two.
+At the end of training, the `difference` states lie less than a tenth of the way along $e_1$ at every slice, against about a quarter at slice 2 in the base runs. Two seeds are few, but both runs fall far from the base and agree, so we did not run the other two. The figure shows the alignment position by position.
+
+{sites_draw(sites_data(at_seeds(BASE_RUNS) + GRAD_RUNS), _size_sites_alt, "size")}
 
 The figure shows where the focus put the whole mask: by role in the top row, where the `=` line is at the top, and by slice in the bottom row, where the two columns part.
 
@@ -302,6 +385,13 @@ That oracle differed in other ways, though. It masked every `=` state at slices 
 
 In this task, the size of the plain task gradient seems to follow how hard each prediction is. It was a poor guide to where the mask should act.
 """
+
+_share_sites_alt = (
+    "Line charts by position, one row per slice (4 at the top) and two columns: the slice-by-slice |α| focus and the"
+    " share focus. In both, difference peaks at every answer at about 0.12 to 0.26 and is near zero between them;"
+    " the other ops sit lower, at about 0.03 to 0.11 at the answers. Under the share focus the difference peaks are"
+    " a little higher at slices 3 and 4, and at slice 1 the other ops peak as high as difference, about 0.11."
+)
 
 _share_alt = (
     "Two columns of line charts over epochs 4 to 400 on a log axis, for the share focus. Top row, share of (context,"
@@ -331,6 +421,10 @@ It runs in the cheap form, which picks a leader (the state that gets the whole m
 {end_table(_table_caption, ((ex.SHARE_BASE, SHARE_BASE_RUNS), (SHARE, SHARE_RUNS)))}
 
 The edit removed most of `difference`, a little less than with the base focus at the same seeds. In the run with seed 900 it also took 0.03 from another op, past the criterion; the other run took nothing. Both runs learned `difference` and the other ops about as well as the base.
+
+By position, the two focuses leave the states in much the same shape: `difference` lies along $e_1$ at the answers and hardly anywhere else. Under the share focus the answers lie a little further along $e_1$ at slices 3 and 4. At slice 1 the other ops lie as far along $e_1$ as `difference` does, at about a tenth, where with the base focus they lie about half as far.
+
+{sites_draw(sites_data(at_seeds(SHARE_BASE_RUNS) + SHARE_RUNS), _share_sites_alt, "share")}
 
 The figure shows which role the leader is at, over training. Early on, the leaders are spread over every role. From epoch 16 or 32 they gather at the answers, both in training and when the focus is measured on the base checkpoints. On the base checkpoints they stay there (slice 3 arrives last); in training they drift partly off the answers after epoch 64, toward the operands and `=`, most at slice 3.
 
