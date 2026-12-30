@@ -614,7 +614,7 @@ At 0.3, both flat runs learned every op as fast as the controls, and the $e_1$ e
 
 {curves_draw(curves_data(at_seeds(SHARE_BASE_RUNS) + SHARE_RUNS + FLAT_RUNS + FLAT03_RUNS), "share", _share_curves_alt)}
 
-By position (the figure after next, two right columns for no focus), the two focuses leave the states in much the same shape: `difference` lies along $e_1$ at the answers and hardly anywhere else. Without a focus, at either strength, `difference` also lies along $e_1$ at other positions, up to about 0.2 at slices 2 and 3. And at slice 2, the other ops lie along $e_1$ at the answers about as far as `difference` does at the focused answers.
+By position (next figure, two right columns for no focus), the two focuses leave the states in much the same shape: `difference` lies along $e_1$ at the answers and hardly anywhere else. Without a focus, at either strength, `difference` also lies along $e_1$ at other positions, up to about 0.2 at slices 2 and 3. And at slice 2, the other ops lie along $e_1$ at the answers about as far as `difference` does at the focused answers.
 
 The share focus differs from the base focus in two smaller ways. The answers lie a little further along $e_1$ at slices 3 and 4. And at slice 1 the other ops lie as far along $e_1$ as `difference` does, at about a tenth; with the base focus they lie about half as far.
 
