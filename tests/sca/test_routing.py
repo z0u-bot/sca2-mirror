@@ -831,6 +831,13 @@ SPLIT_SPECS = {
     ),  # fmt: skip
     "update mute": RouteSpec(update_mute=True, push_unlabelled=True),
     "reader mask": RouteSpec(reader_mask=True),
+    "block-local, outward push": RouteSpec(
+        tau=0.1, slice_tau=0.1, focus_abs=True, push_outward=True, push_unlabelled=True, block_local=True
+    ),  # fmt: skip
+    "selecting focus, update mute": RouteSpec(
+        tau=0.1, slice_tau=0.1, focus_selects=True, focus_selects_slices=True, update_mute=True, push_unlabelled=True
+    ),  # fmt: skip
+    "shielded push on every context": RouteSpec(tau=0.3, shield_embedding=True, push_slices=(1, 2)),
 }
 
 
@@ -857,6 +864,50 @@ def test_a_split_step_has_the_mixed_gradient(name):
         max(float(jnp.abs(a - b).max()) for a, b in zip(jax.tree.leaves(wrong), jax.tree.leaves(mixed), strict=True))
         > 1e-4
     )
+
+
+@pytest.mark.parametrize(("slot", "rows", "checkpoint"), [(12, 13, False), (16, 9, True), (32, 20, False)])
+def test_a_split_step_lays_the_labelled_lines_in_rows_of_any_fit(slot, rows, checkpoint):
+    """The labelled lines share rows in the step: with slots that fill a row, leave part of it empty, or leave the
+    last row short, and with the blocks' activations recomputed, the gradient is the mixed one."""
+    from sca.routing import make_split_routed_step, pack_lines, split_by_label
+
+    spec = SPLIT_SPECS["focused, outward push"]
+    batch = _routed_batch()
+    x, y, mask, line_id, line_w, retain = batch
+    rest, lines = split_by_label(batch, slot=slot)
+    packed, left = pack_lines(lines, rows, line_w.shape[1])
+    assert left == 0
+    m = _lined_model()
+    n_lines = line_w.shape[1]
+    route, push = jnp.asarray(0.8), jnp.asarray([0.0, 0.3, 0.2, 0.1])
+    mixed = _step_grads(make_routed_train_step(_capture(), spec, n_lines), m, x, y, mask, line_id, route, push, line_w,
+                        retain)  # fmt: skip
+    step = make_split_routed_step(_capture(), spec, n_lines, checkpoint=checkpoint)
+    leaves_close(_step_grads(step, m, *rest[:4], route, push, *rest[4:], *packed), mixed, rtol=1e-4, atol=1e-6)
+
+
+@pytest.mark.parametrize("crop", ["whole", "half", "all", "cut-only"])
+def test_line_weights_read_in_order_are_the_anchor_samplers(crop):
+    from sca.anchoring import _line_weights
+    from sca.routing import _line_table, _line_weights_in_order
+
+    data, _ = corpus(120)
+    starts, ends, line_of = _line_table(data, NEWLINE)
+    assert _line_table(data, NEWLINE)[2] is line_of  # kept while the corpus is the same array
+    rng = np.random.default_rng(0)
+    T, n_lines = 32, 32 // 8 + 2
+    for _ in range(20):
+        absolute = rng.integers(0, len(data) - T - 1, size=8)[:, None] + np.arange(T)
+        x = data[absolute]
+        x[rng.random(8) < 0.5, : int(rng.integers(1, 10))] = 0
+        line = line_of[absolute]
+        assert np.array_equal(line, np.searchsorted(starts, absolute, side="right") - 1)
+        local, role, tokens = line - line[:, :1], absolute - starts[line], ends[line] - starts[line]
+        np.testing.assert_array_equal(
+            _line_weights_in_order(crop, x, local, role, n_lines, tokens),
+            _line_weights(crop, x, local, role, n_lines, tokens),
+        )
 
 
 def test_train_routed_runs_on_batches_split_by_label(data_dir, tmp_path):

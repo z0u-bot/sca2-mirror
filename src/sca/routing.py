@@ -27,7 +27,6 @@ from sca.anchoring import (
     Crop,
     LabelSpec,
     _context_mask,
-    _line_weights,
     _take_slices,
     anti_subspace_term,
     axes_alignment,
@@ -166,7 +165,22 @@ class _MaskedLinear(eqx.Module):
         return masked_matmul(self.weight, x, self.out_keep, self.in_keep, self.outward)
 
 
-def _masked(linear, out_keep=None, in_keep=None, outward=None) -> _MaskedLinear:
+def _masked(linear, out_keep=None, in_keep=None, outward=None):
+    """*linear* with its weight gradient masked (`masked_matmul`). A projection split by rows (`_RowSplit`) takes
+    the masks of each group of rows on that group's weight.
+    """
+    if isinstance(linear, _RowSplit):
+        n = linear.n
+
+        def cut(a, rows):
+            return a if a is None or jnp.ndim(a) == 0 else a[rows]
+
+        head, rest = slice(None, n), slice(n, None)
+        return _RowSplit(
+            _masked(linear.first, cut(out_keep, head), cut(in_keep, head), cut(outward, head)),
+            _masked(linear.rest, cut(out_keep, rest), cut(in_keep, rest), cut(outward, rest)),
+            n,
+        )
     if linear.bias is not None:
         raise ValueError("weight masks need bias-free projections")
     one = jnp.ones(())
@@ -176,6 +190,25 @@ def _masked(linear, out_keep=None, in_keep=None, outward=None) -> _MaskedLinear:
         one if in_keep is None else in_keep,
         one if outward is None else outward,
     )
+
+
+def _weight_masked_block(block: Block, writer_keep, writer_outward, reader_keep_) -> Block:
+    """*block* with weight masks on its output projections (*writer_keep*, *writer_outward*) and on its readers
+    (*reader_keep_*); `None` leaves that side plain.
+    """
+    if writer_keep is not None:
+        block = eqx.tree_at(
+            lambda b: (b.attn.proj, b.mlp.proj),
+            block,
+            tuple(_masked(lin, writer_keep, None, writer_outward) for lin in (block.attn.proj, block.mlp.proj)),
+        )
+    if reader_keep_ is not None:
+        block = eqx.tree_at(
+            lambda b: (b.attn.qkv, b.mlp.fc),
+            block,
+            tuple(_masked(lin, None, reader_keep_) for lin in (block.attn.qkv, block.mlp.fc)),
+        )
+    return block
 
 
 def stream_and_logits_weight_masked(
@@ -204,20 +237,12 @@ def stream_and_logits_weight_masked(
         cols = jnp.zeros(x.shape[-1]).at[jnp.asarray(axes)].set(1.0)
         reader_keep_ = 1.0 - reader_labelled[..., None] * (1.0 - cols)  # (B, T, C)
     for i, block in enumerate(model.transformer.blocks):
-        if writer_keep is not None:
-            ok = writer_keep[i + 1]
-            ow = None if writer_outward is None else writer_outward[i + 1]
-            block = eqx.tree_at(
-                lambda b: (b.attn.proj, b.mlp.proj),
-                block,
-                (_masked(block.attn.proj, ok, None, ow), _masked(block.mlp.proj, ok, None, ow)),
-            )
-        if reader_keep_ is not None and i in reader_blocks:
-            block = eqx.tree_at(
-                lambda b: (b.attn.qkv, b.mlp.fc),
-                block,
-                (_masked(block.attn.qkv, None, reader_keep_), _masked(block.mlp.fc, None, reader_keep_)),
-            )
+        block = _weight_masked_block(
+            block,
+            None if writer_keep is None else writer_keep[i + 1],
+            None if writer_keep is None or writer_outward is None else writer_outward[i + 1],
+            reader_keep_ if i in reader_blocks else None,
+        )
         x = run_block(block, x)
         states.append(x)
     return jnp.stack(states), (x @ model.transformer.readout.T) * model.s_z()
@@ -942,7 +967,6 @@ def sample_routed_batches(
     """
     if spec.keying != "context":
         raise ValueError("sample_routed_batches needs context keying")
-    from sca.data.incontext import line_boundaries
 
     block_size = model_config.block_size
     n_starts = len(data) - block_size - 1
@@ -950,21 +974,19 @@ def sample_routed_batches(
         raise ValueError(f"Corpus of {len(data)} tokens is too short for block size {block_size}")
     offsets = np.arange(block_size)
     n_lines = block_size // min_line_tokens + 2
-    line_starts = line_boundaries(data, newline_id)
-    ends = np.concatenate([line_starts[1:], [len(data)]])
+    line_starts, ends, line_of = _line_table(data, newline_id)
 
     for _ in range(n_batches):
         starts = rng.integers(0, n_starts, size=data_config.batch_size)
-        x = np.stack([data[s : s + block_size] for s in starts])
-        y = np.stack([data[s + 1 : s + block_size + 1] for s in starts])
+        absolute = starts[:, None] + offsets
+        x, y = data[absolute], data[absolute + 1]
         if data_config.padding_chance:
             for i in np.flatnonzero(rng.random(len(starts)) < data_config.padding_chance):
                 pad_length = int(rng.integers(1, block_size // 3))
                 x[i, :pad_length] = 0
                 if pad_length > 1:
                     y[i, : pad_length - 1] = 0
-        absolute = starts[:, None] + offsets
-        line = np.searchsorted(line_starts, absolute, side="right") - 1
+        line = line_of[absolute]
         role = absolute - line_starts[line]
         line_tokens = ends[line] - line_starts[line]
         local = line - line[:, :1]
@@ -976,7 +998,7 @@ def sample_routed_batches(
         line_w = (
             np.ones((x.shape[0], n_lines), np.float32)
             if crop is None
-            else _line_weights(crop, x, local, role, n_lines, line_tokens)
+            else _line_weights_in_order(crop, x, local, role, n_lines, line_tokens)
         )
         retain_mask = np.zeros(x.shape, bool) if retain is None else retain[line] & (x != 0)
         yield (
@@ -987,6 +1009,53 @@ def sample_routed_batches(
             line_w.astype(np.float32),
             retain_mask.astype(np.float32),
         )
+
+
+_LINE_TABLE: list = []
+"""The last corpus `_line_table` read, with its table: one run trains on one corpus, epoch after epoch."""
+
+
+def _line_table(data: np.ndarray, newline_id: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Where each line of *data* starts and ends, and the line of every token, so a window looks its lines up in
+    place of searching for them. Kept from one call to the next while the corpus is the same array.
+    """
+    from sca.data.incontext import line_boundaries
+
+    if _LINE_TABLE and _LINE_TABLE[0] is data and _LINE_TABLE[1] == newline_id:
+        return _LINE_TABLE[2]
+    line_starts = line_boundaries(data, newline_id)
+    ends = np.concatenate([line_starts[1:], [len(data)]])
+    is_start = np.zeros(len(data), np.int32)
+    is_start[line_starts] = 1
+    line_of = (np.cumsum(is_start, dtype=np.int32) - 1).astype(np.int64)
+    _LINE_TABLE[:] = [data, newline_id, (line_starts, ends, line_of)]
+    return line_starts, ends, line_of
+
+
+def _line_weights_in_order(crop: Crop, x, local, role, n_lines: int, line_tokens: np.ndarray) -> np.ndarray:
+    """`sca.anchoring._line_weights` for windows cut from the corpus, where the positions of a line sit side by
+    side with their roles rising: the first and last role in view of each line are then those at the two ends of
+    its run of seen positions, read off directly in place of a minimum and a maximum taken position by position.
+    """
+    from sca.anchoring import crop_weight
+
+    B = x.shape[0]
+    seen = x != 0
+    key = (np.arange(B)[:, None] * n_lines + local)[seen]
+    edge = np.flatnonzero(key[1:] != key[:-1]) + 1
+    head, tail = np.concatenate([[0], edge]), np.concatenate([edge, [len(key)]]) - 1
+    seen_role = role[seen]
+    first = np.full(B * n_lines, int(np.max(line_tokens)), np.int64)
+    last = np.full(B * n_lines, -1, np.int64)
+    lt = np.zeros(B * n_lines, np.int64)
+    if len(key):
+        at = key[head]
+        first[at], last[at], lt[at] = (
+            seen_role[head],
+            seen_role[tail],
+            np.broadcast_to(line_tokens, x.shape)[seen][head],
+        )
+    return crop_weight(crop, first.reshape(B, n_lines), last.reshape(B, n_lines), lt.reshape(B, n_lines))
 
 
 # =============================================================================================
@@ -1011,10 +1080,12 @@ def split_by_label(batch: tuple[np.ndarray, ...], slot: int) -> tuple[tuple[np.n
     moved = np.argwhere(lab_line)
     order = np.full(line_w.shape, -1)
     order[moved[:, 0], moved[:, 1]] = np.arange(len(moved))
-    k = np.take_along_axis(order, line_id, axis=1)  # (B, T): the row of each moved position, −1 where it stays
+    k = order[np.arange(B)[:, None], line_id]  # (B, T): the row of each moved position, −1 where it stays
     sel = k >= 0
-    starts = np.stack([np.searchsorted(line_id[b], np.arange(line_w.shape[1])) for b in range(B)])
-    rank = np.arange(T)[None, :] - np.take_along_axis(starts, line_id, axis=1)
+    # Each position's place in its line: the lines of a window come in order, so a line starts where the id changes.
+    opens = np.ones((B, T), bool)
+    opens[:, 1:] = line_id[:, 1:] != line_id[:, :-1]
+    rank = np.arange(T)[None, :] - np.maximum.accumulate(np.where(opens, np.arange(T)[None, :], 0), axis=1)
     b_idx, t_idx = np.nonzero(sel)
     kk, rr = k[b_idx, t_idx], rank[b_idx, t_idx]
     if len(rr) and rr.max() >= slot:
@@ -1035,7 +1106,7 @@ def split_by_label(batch: tuple[np.ndarray, ...], slot: int) -> tuple[tuple[np.n
 
 def labelled_lines(mask: np.ndarray, line_id: np.ndarray, line_w: np.ndarray) -> np.ndarray:
     """Whether each line of each window has a routing weight somewhere, shaped like *line_w*."""
-    rows, cols = np.nonzero(mask * np.take_along_axis(line_w, line_id, axis=1) > 0)
+    rows, cols = np.nonzero(mask * line_w[np.arange(len(mask))[:, None], line_id] > 0)
     out = np.zeros(line_w.shape, bool)
     out[rows, line_id[rows, cols]] = True
     return out
@@ -1064,59 +1135,231 @@ def pack_lines(lines: tuple[np.ndarray, ...], rows: int, n_lines: int) -> tuple[
     return (padded(lx), padded(ly), padded(lmask), np.zeros((rows, slot), np.int32), line_w), len(lines[0]) - n
 
 
-def make_split_routed_step(optimizer: optax.GradientTransformation, spec: RouteSpec, n_lines: int):
-    """`make_routed_train_step` on a batch split by label (`split_by_label`): one optimizer update from the gradient
-    of the unlabelled microbatch and that of the labelled one, each weighted by its share of the scored tokens.
+class _RowSplit(eqx.Module):
+    """A projection with one weight for the first *n* rows of a batch and another, of the same value, for the rest,
+    so the two groups of rows give separate weight gradients from one backward pass.
+    """
 
-    The unlabelled microbatch takes the push alone, with no focus, so it costs a plain step plus whatever the push
-    costs; the labelled one takes the pull mask and its focus. Under `update_mute` the whole unlabelled gradient is
-    muted on the writers, and under `reader_mask` the whole labelled gradient is kept off the readers' other input
-    columns, each after one backward pass; these match the mixed step when labelled lines have a line weight of 1.
-    The loss terms (`anti_term`) are not split: they cost what a plain step does on mixed batches.
+    first: eqx.Module
+    rest: eqx.Module
+    n: int = eqx.field(static=True)
 
-    The step takes the routed step's inputs (on the batch with the labelled lines blanked), then the labelled
-    microbatch's `(x, y, mask, line_id, line_w)` (`pack_lines`), then `taus` under `scheduled_focus`.
+    def __call__(self, x):
+        return jnp.concatenate([self.first(x[: self.n]), self.rest(x[self.n :])])  # ty: ignore[not-callable]
+
+
+def _split_targets(spec: RouteSpec, i: int):
+    """Where block *i* takes separate weights for the labelled rows: the writers under `update_mute`, and the
+    readers of a pulled slice under `reader_mask`.
+    """
+    writers, readers = spec.update_mute, spec.reader_mask and i in spec.slices
+
+    def where(b):
+        return ((b.attn.proj, b.mlp.proj) if writers else ()) + ((b.attn.qkv, b.mlp.fc) if readers else ())
+
+    return where, writers, readers
+
+
+def _fuse_lines(a: Array, per_row: int, width: int) -> Array:
+    """The rows of a labelled microbatch, one slot each, laid *per_row* to a row of *width* (zeros fill the rest)."""
+    rows, slot = a.shape[:2]
+    n = -(-rows // per_row)
+    a = jnp.concatenate([a, jnp.zeros((n * per_row - rows, *a.shape[1:]), a.dtype)])
+    a = a.reshape(n, per_row * slot, *a.shape[2:])
+    return jnp.concatenate([a, jnp.zeros((n, width - per_row * slot, *a.shape[2:]), a.dtype)], axis=1)
+
+
+def _split_grads(spec: RouteSpec, n_lines: int, checkpoint: bool):  # noqa: C901
+    """The gradient of one split step (`make_split_routed_step`), before the optimizer, from one forward and one
+    backward pass over both microbatches. It returns what `_routed_grads` returns, on the joined batch.
+
+    The backward pass is written out block by block: each block is pulled back on its own, and the masks act on
+    the gradient passed between them. So the focus of the pull mask can read the states of the same forward pass,
+    which a mask written into the forward pass could not (the mask at a slice depends on the slices after it).
     """
     from dataclasses import replace
 
+    unlab_spec = replace(spec, tau=None, slice_tau=None, scheduled_focus=False, focus_selects=False,
+                         focus_selects_slices=False, reader_update=False)  # fmt: skip
+    push_sel = None if spec.push_slices is None else tuple(sorted(spec.push_slices))
+    pull_sel = tuple(sorted(spec.slices))
+    weight_masks = spec.writer_update or spec.reader_update
+    off_mask = spec.push_outward or spec.writer_decay or spec.update_mute
+
+    def grads_of(model, x, y, line_id, route, push, line_w, lx, ly, lmask, lline_id, lline_w, taus):  # noqa: C901
+        blocks = model.transformer.blocks
+        L1, (B, T), slot = len(blocks) + 1, x.shape, lx.shape[1]
+        C = model.transformer.wte.shape[1]
+        if slot > T:
+            raise ValueError(f"a slot of {slot} tokens does not fit a window of {T}")
+        per_row = T // slot
+        push_v = push if push_sel is None else push * jnp.zeros(L1).at[jnp.asarray(push_sel)].set(1.0)
+        mask_push = jnp.zeros_like(push_v) if off_mask else push_v
+        focus_taus = (taus[1], taus[2]) if spec.scheduled_focus and taus is not None else None
+
+        # The joined batch: the unlabelled rows, then the labelled lines, `per_row` slots to a row. A position
+        # attends within its own slot, so each labelled line sees what it saw in a row of its own.
+        fuse = lambda a: _fuse_lines(a, per_row, T)  # noqa: E731
+        lab_l = fuse(lmask * jnp.take_along_axis(lline_w, lline_id, axis=1))
+        idx = jnp.concatenate([x, fuse(lx)])
+        targets = jnp.concatenate([y, fuse(ly)])
+        labelled = jnp.concatenate([jnp.zeros((B, T), lab_l.dtype), lab_l])
+        live = (idx != 0).astype(jnp.float32)
+        slot_of = jnp.arange(T) // slot
+        in_slot = jnp.arange(T) < per_row * slot
+        # Each slot numbers its lines from its own first id, so no two slots of a row share a line.
+        lid_l = jnp.where(in_slot, jnp.minimum(slot_of, per_row - 1) * n_lines + fuse(lline_id), 0)
+        own_slot = (jnp.arange(B + len(lab_l)) < B)[:, None, None] | (slot_of[:, None] == slot_of[None, :])
+        allowed = model.attention_mask(idx) & own_slot
+
+        def masks_of(states_l):
+            unlab = routing_masks(jnp.zeros((L1, B, T, C)), jnp.zeros((B, T)), line_id, n_lines, route, mask_push,
+                                  unlab_spec)  # fmt: skip
+            lab = routing_masks(states_l, lab_l, lid_l, per_row * n_lines, route, mask_push, spec, focus_taus)
+            return jnp.concatenate([unlab, lab], axis=1)
+
+        outward = outward_masks(push_v, labelled, C, spec) if spec.push_outward else None
+        masks = None
+        if spec.tau is None:
+            masks = masks_of(jnp.zeros((L1, len(lab_l), T, C)))
+        elif weight_masks:
+            # The weight masks are read inside the blocks, on the way forward, so their focus reads the states
+            # of a pass of its own, over the labelled lines alone.
+            states_l = jax.lax.stop_gradient(model.residual_stream(lx))
+            masks = masks_of(jax.vmap(fuse)(states_l))
+        reader_keep_ = None
+        if spec.reader_update:
+            cols = jnp.zeros(C).at[jnp.asarray(spec.axes)].set(1.0)
+            reader_keep_ = 1.0 - labelled[..., None] * (1.0 - cols)
+
+        params, static = eqx.partition(model, eqx.is_inexact_array)
+        enc = model.transformer.rotary_enc
+        h, embed_back = jax.vjp(lambda p: eqx.combine(p, static).embed(idx), params)
+        states, backs = [h], []
+        for i, block in enumerate(blocks):
+            where, _, _ = _split_targets(spec, i)
+            lab_w = tuple(lin.weight for lin in where(block))
+            bp, bs = eqx.partition(block, eqx.is_inexact_array)
+
+            def run(bp, lab_w, h, i=i, bs=bs, where=where):
+                b = eqx.combine(bp, bs)
+                if lab_w:
+                    halves = tuple(
+                        _RowSplit(lin, eqx.tree_at(lambda m: m.weight, lin, w), B)
+                        for lin, w in zip(where(b), lab_w, strict=True)
+                    )
+                    b = eqx.tree_at(where, b, halves)
+                if weight_masks:
+                    assert masks is not None
+                    b = _weight_masked_block(
+                        b,
+                        masks[i + 1] if spec.writer_update else None,
+                        outward[i + 1] if spec.writer_update and outward is not None else None,
+                        reader_keep_ if i in pull_sel else None,
+                    )
+                return b(h, enc, allowed)
+
+            h, back = jax.vjp(jax.checkpoint(run) if checkpoint else run, bp, lab_w, h)
+            states.append(h)
+            backs.append(back)
+
+        def tail(p, h):
+            m = eqx.combine(p, static)
+            return cross_entropy((h @ m.transformer.readout.T) * m.s_z(), targets)
+
+        task, tail_back = jax.vjp(tail, params, h)
+        stream = jnp.stack(states)
+        if masks is None:
+            masks = masks_of(jax.lax.stop_gradient(stream[:, B:]))
+        # Slices where the mask is 1 everywhere whatever the inputs, so the gradient passes as it is.
+        plain = {i for i in range(L1) if off_mask and i not in pull_sel and not (i == 0 and spec.shield_embedding)}
+
+        def routed(ct, i):
+            """The gradient at slice *i* after the masks (`route_gradient`, `mute_outward`)."""
+            if weight_masks:
+                return ct
+            if outward is not None:
+                ct = jnp.where(ct * states[i] < 0, ct * outward[i], ct)
+            return ct if i in plain else ct * masks[i]
+
+        grads, ct = tail_back(jnp.ones(()))
+        block_grads = []
+        for i in reversed(range(len(blocks))):
+            g, g_lab, ct_in = backs[i](routed(ct, i + 1))
+            if spec.block_local and not weight_masks:
+                # The masks reach this block's parameters alone; its input takes the plain gradient.
+                _, _, ct_in = backs[i](ct)
+            ct = ct_in
+            block_grads.append(_join_rows(g, g_lab, blocks[i], i, spec, push_v))
+        (g_embed,) = embed_back(routed(ct, 0))
+        grads = jax.tree.map(jnp.add, grads, g_embed)
+        grads = eqx.tree_at(lambda m: list(m.transformer.blocks), grads, block_grads[::-1])
+        return grads, task, stream, labelled, live, push_v
+
+    return grads_of
+
+
+def _join_rows(g: PyTree, g_lab: tuple, block: Block, i: int, spec: RouteSpec, push_v: Float[Array, " L1"]) -> PyTree:
+    """The gradient of block *i* from its two groups of rows: *g* holds the unlabelled rows' part on the weights
+    that were split (`_split_targets`) and the whole gradient elsewhere, *g_lab* the labelled rows' part. Under
+    `update_mute` the unlabelled part is muted on the writers; under `reader_mask` the labelled part is kept off
+    the readers' other input columns.
+    """
+    where, writers, readers = _split_targets(spec, i)
+    if not g_lab:
+        return g
+    rows = jnp.asarray(spec.axes)
+    parts = [lin.weight for lin in where(g)]
+    weights = [lin.weight for lin in where(block)]
+    out = []
+    for k, (a, b, w) in enumerate(zip(parts, g_lab, weights, strict=True)):
+        if writers and k < 2:
+            ar, wr = a[rows], w[rows]
+            a = a.at[rows].set(jnp.where(ar * wr < 0, ar * (1.0 - push_v[i + 1]), ar))
+            out.append(a + b)
+        else:
+            out.append(a + b * jnp.zeros(w.shape[1]).at[rows].set(1.0))
+    return eqx.tree_at(lambda m: [lin.weight for lin in where(m)], g, out)
+
+
+def make_split_routed_step(
+    optimizer: optax.GradientTransformation, spec: RouteSpec, n_lines: int, checkpoint: bool = True
+):
+    """`make_routed_train_step` on a batch split by label (`split_by_label`): one optimizer update from the
+    unlabelled microbatch and the labelled one, each under the masks of its kind.
+
+    The two microbatches run through the model as one batch, in one forward and one backward pass: the labelled
+    lines are laid end to end in rows of their own after the unlabelled rows, and attention keeps each to itself.
+    The unlabelled rows take the push alone; the labelled rows take the pull mask, whose focus reads the states
+    of the same forward pass. Under `update_mute` the gradient of the unlabelled rows is muted on the writers, and
+    under `reader_mask` that of the labelled rows is kept off the readers' other input columns: those weights are
+    used once for each group of rows, so each group gives a gradient of its own. These match the mixed step when
+    labelled lines have a line weight of 1. The loss terms (`anti_term`) are not split: they cost what a plain step
+    does on mixed batches.
+
+    The step takes the routed step's inputs (on the batch with the labelled lines blanked), then the labelled
+    microbatch's `(x, y, mask, line_id, line_w)` (`pack_lines`), then `taus` under `scheduled_focus`.
+
+    *checkpoint* makes the backward pass recompute each block's activations in place of storing them, as the
+    model's own training path does. At the recipe's size on an L40S that is the faster of the two (the step then
+    works within the card's cache, `docs/m2/split-speed`).
+    """
     if spec.anti_term:
         raise ValueError("the loss terms need no split; train them on mixed batches")
     _check_spec(spec, None)
-    unlab_spec = replace(
-        spec,
-        tau=None,
-        slice_tau=None,
-        scheduled_focus=False,
-        focus_selects=False,
-        focus_selects_slices=False,
-        reader_update=False,
-    )
-    lab_grads = _routed_grads(spec, n_lines, None, two_part=False)
-    unlab_grads = _routed_grads(unlab_spec, n_lines, None, two_part=False)
+    grads_of = _split_grads(spec, n_lines, checkpoint)
 
     @eqx.filter_jit
     def train_step(model, opt_state, x, y, mask, line_id, route, push, line_w, retain, lx, ly, lmask, lline_id,
                    lline_w, taus=None):  # fmt: skip
-        del retain
+        del mask, retain  # the labelled lines are out of this batch, so nothing in it is routed
         if spec.scheduled_focus != (taus is not None):
             raise ValueError("pass taus exactly when the step has a scheduled focus")
-        g_u, t_u, st_u, lab_u, live_u, push_v = unlab_grads(
-            model, x, y, jnp.zeros_like(mask), line_id, route, push, line_w, None
+        grads, task, states, labelled, live, push_v = grads_of(
+            model, x, y, line_id, route, push, line_w, lx, ly, lmask, lline_id, lline_w, taus
         )
-        g_l, t_l, st_l, lab_l, live_l, _ = lab_grads(model, lx, ly, lmask, lline_id, route, push, lline_w, taus)
-        if spec.update_mute:
-            g_u = mute_writer_growth(g_u, model, push_v, spec.axes)
-        if spec.reader_mask:
-            g_l = jax.tree.map(jnp.multiply, g_l, reader_keep(model, spec))
-        n_u = jnp.sum(y != 0).astype(jnp.float32)
-        n_l = jnp.sum(ly != 0).astype(jnp.float32)
-        n = jnp.maximum(n_u + n_l, 1.0)
-        grads = jax.tree.map(lambda a, b: (n_u * a + n_l * b) / n, g_u, g_l)
-        task = (n_u * t_u + n_l * t_l) / n
         model, opt_state = _finish_step(model, opt_state, grads, optimizer, spec, push_v)
-        pull_view, anti_l = _views(st_l, lab_l, live_l, spec)
-        _, anti_u = _views(st_u, lab_u, live_u, spec)
-        anti = (anti_u[0] + anti_l[0], anti_u[1] + anti_l[1], anti_u[2])
-        return model, opt_state, task, _mean_of(pull_view), _mean_of(anti)
+        pull_view, anti_view = _views(states, labelled, live, spec)
+        return model, opt_state, task, _mean_of(pull_view), _mean_of(anti_view)
 
     return train_step
