@@ -10,15 +10,15 @@ The unlearning test of gradient routing labels whole stories, but within a label
 
 ## Mask keys in each test
 
-| Test | What is labelled | Where the mask acts within the labelled data | Label rates tried |
+| Test | Label | Mask within it | Rates tried |
 | --- | --- | --- | --- |
-| GR: MNIST autoencoder (§4.1) | the digit class of an image | the whole image | every image |
-| GR: steering scalar (§4.2.1) | the token `_California` | positions predicting `_California` | every occurrence |
-| GR: TinyStories unlearning, ERA (§4.2.2, App. C) | a story containing "tree", "forest" or "woodland" | per token, by a blend set from token frequency (below) | 0 to 1 of forget stories, in steps of 0.1 |
-| GR: virology unlearning (§4.2.3, App. E) | 20 chosen tokens (`_virus`, `RNA`, ...) | those tokens | every occurrence |
-| GR: gridworld oversight (§4.3) | the terminal square reached, when under oversight | the whole episode | oversight 0.1% to 100% (read off the plot) |
-| SGTM: bilingual TinyStories (§4) | a Spanish story | the whole story (each story is one training example) | 0% to 100% of forget stories unlabelled (Figure 3); 0% to 80% in the sweep over classifier errors (App. D) |
-| SGTM: Wikipedia biology (§5) | an article that a topic classifier calls biology | the whole article | the classifier labels, with no added errors |
+| GR: MNIST (§4.1) | digit class | whole image | all |
+| GR: steering (§4.2.1) | `_California` | its positions | all |
+| GR: ERA (§4.2.2) | story with a forest word | per token, by frequency | 0–100%, steps of 10% |
+| GR: virology (§4.2.3) | 20 chosen tokens | those tokens | all |
+| GR: gridworld (§4.3) | square reached, if overseen | whole episode | 0.1–100%[^plot] |
+| SGTM: Spanish (§4) | Spanish story | whole story | 0–100% unlabelled[^sgtm-rates] |
+| SGTM: biology (§5) | classifier says biology | whole article | classifier's own |
 
 /// caption
 How each test in the two papers keys its mask. One row per test, with the section of its paper. A label rate is the share of the forget data that has a label.
@@ -92,3 +92,6 @@ Cloud et al. 2024
 
 Shilov, Cloud et al. 2025
 :   [Beyond data filtering: knowledge localization for capability removal in LLMs](https://arxiv.org/abs/2512.05648).
+
+[^plot]: Oversight rates read off the plot.
+[^sgtm-rates]: Figure 3 sweeps 0% to 100% of forget stories unlabelled; the sweep over classifier errors in Appendix D goes to 80%. Each story is one training example.
