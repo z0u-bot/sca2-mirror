@@ -234,7 +234,7 @@ In the table, the model learned every op about as well as with the base focus, a
 
 At the end of training, the `difference` states lie less than a tenth of the way along $e_1$ at every slice, against about a quarter at slice 2 in the base runs. Two seeds are few, but both runs fall far from the base and agree, so we did not run the other two.
 
-The figure shows where the focus put the whole mask: by role in the top row, where the `=` line sits at the top, and by slice in the bottom row, where the two columns part.
+The figure shows where the focus put the whole mask: by role in the top row, where the `=` line is at the top, and by slice in the bottom row, where the two columns part.
 
 {placement_draw(placement_data(), _placement_alt)}
 
