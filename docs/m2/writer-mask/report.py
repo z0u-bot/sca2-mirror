@@ -12,20 +12,15 @@ r"""
 We limited the block-local backprop mask and its mute to the writers of each block (the attention and MLP output projections); the readers learned from the plain gradient. The op still went onto $e_1$ at the answers, and spill stayed within the D2.2 criterion in all four runs. A form that masks each writer in one backward pass did about as well; lighter weights or a light mask on the readers put more of every op on the axis.
 ///
 
-The edit removed a little less than with the whole block masked, and about as much as with the mask and mute on the backprop. The op lay less far along $e_1$ at slice 2, and at slice 3 it spread a little beyond the answers.
-
-Observations
-:   [E1](#the-mask-on-the-writers-e1): with only the writers masked, the op went onto $e_1$ at the answers and spill stayed within the criterion in four runs of four, with a little less removal than with the whole block masked.
-:   [E2](#a-writer-mask-in-one-backward-pass-e2): a writer mask in one backward pass kept spill within the criterion at removal about as in E1, with the op less far along $e_1$; at half weights one run of four went over the criterion.
-:   [E3](#a-mask-on-the-readers-e3): a mask on the readers raised removal and spill together; at a quarter strength spill passed 0.1, and at full strength the edit broke every op.
-
-In the [update-mask experiment](/docs/m2/update-mask/report.py), the focused pull mask and a directional mute acted on every parameter of each block, at the slice it writes: the readers, which take in the state, and the writers, which put the result back onto the stream.[^stream] With the focus over slices and the mute, this _block-local backprop mask_ placed the op on $e_1$ and kept spill within the D2.2 criterion in every run.
+In the [update-mask experiment](/docs/m2/update-mask/report.py), a focused pull mask and a directional mute on every parameter of each block, at the slice it writes, placed the op on $e_1$ and kept spill within the D2.2 criterion in every run. Here we limit those masks to the writers of each block, the weights that put its output back onto the stream,[^stream] and let the readers, which take in the state, learn from the plain gradient (E1). A mask on a few weights is an update mask, which the [method-cost experiment](https://github.com/z0u/sca2/pull/427) estimated might cost about a plain step. E2 tries forms that mask the writers in one backward pass, and E3 adds a mask on the readers. There are 20 new runs, at seeds 900 to 903.
 
 [^stream]: Stream: the residual stream, the running state that each block reads from and adds its output to.
 
-Here the same masks reach only the writers, and the readers learn from the plain gradient, as the earlier blocks do. A mask on the writers alone acts on particular weights, so it is an update mask in the sense of the [method-cost experiment](https://github.com/z0u/sca2/pull/427), which estimated that such a mask might cost about a plain step. The form of E1 is not yet that cheap one (see Scope and method), so it says whether masking the writers localizes, not what it costs; E2 tries a form that masks them in one backward pass.
+## Observations
 
-With the readers unmasked, the labelled contexts teach each block to compute whatever helps the task, wherever it can. Only the write onto the stream is held to $e_1$. Does the op still go onto the axis, and does the edit still remove it?
+- [The mask on the writers (E1)](#the-mask-on-the-writers-e1): with only the writers masked, the op went onto $e_1$ at the answers and spill stayed within the criterion in four runs of four. The edit removed a little less than with the whole block masked, and the op lay less far along $e_1$ at slice 2.
+- [A writer mask in one backward pass (E2)](#a-writer-mask-in-one-backward-pass-e2): a writer mask in one backward pass kept spill within the criterion at removal about as in E1, with the op less far along $e_1$. At half weights one run of four went over the criterion.
+- [A mask on the readers (E3)](#a-mask-on-the-readers-e3): a mask on the readers raised removal and spill together. At a quarter strength spill passed 0.1, and at full strength the edit broke every op.
 """
 
 # %%
@@ -173,7 +168,90 @@ SEED_MARKS = {900: "o", 901: "s", 902: "D", 903: "^"}
 
 # %%
 
-r"""
+
+def where_draw() -> str:
+    """Draw one block of the model, with the places where each form masks the gradient."""
+    import itertools
+
+    from matplotlib.patches import FancyArrowPatch, FancyBboxPatch
+
+    @themed(
+        name="writer-mask-where",
+        alt_text="""
+            A row of boxes, left to right: the state entering the block, the attention with its readers, the
+            attention output projection, a normalize-and-step box, the state between the sublayers, the MLP with its
+            reader, the MLP output projection, a second normalize-and-step box, and the block output. The state
+            entering each step box also feeds it from above. Marks under the arrows show where each form masks the
+            gradient: the one-pass writer mask at each projection output, the form after the step at the state after
+            each step, and the writer mask of E1 and the block-local mask at the block output only. The reader mask
+            marks the two reader boxes.
+        """,
+        caption="""
+            **Where each form masks the gradient, in one block.** Writers in red, readers in blue. Each step box
+            normalizes the output of its sublayer and steps the state a learned fraction of the way toward it. A
+            mark names the forms that mask the gradient at that point, for the weights of the writer before it; the
+            writer mask of E1 masks the gradient of both writers at the block output.
+        """,
+    )
+    def _plot() -> plt.Figure:
+        fg = light_dark("#222", "#ddd")
+        faint = light_dark("#888", "#888")
+        fig, ax = plt.subplots(figsize=(7.2, 1.55), layout="constrained")
+        ax.set_xlim(-0.45, 10.45)
+        ax.set_ylim(-1.05, 0.8)
+        ax.axis("off")
+        w, h = 1.0, 0.62
+        # (x, label, edge colour or None for a state); left to right along the block.
+        items = [
+            (0.0, "state in", None),
+            (1.25, "attention\n(q, k, v)", ink_other()),
+            (2.6, "attention\noutput", ink_diff()),
+            (4.0, "normalize\n+ step", faint),
+            (5.15, "state\nbetween", None),
+            (6.3, "MLP\nup", ink_other()),
+            (7.65, "MLP\ndown", ink_diff()),
+            (9.05, "normalize\n+ step", faint),
+            (10.2, "block\noutput", None),
+        ]
+        for x, label, edge in items:
+            if edge is not None:
+                ax.add_patch(
+                    FancyBboxPatch((x - w / 2, -h / 2), w, h, boxstyle="round,pad=0.02,rounding_size=0.08",
+                                   fc="none", ec=edge, lw=1.1)
+                )  # fmt: skip
+            ax.text(x, 0, label, ha="center", va="center", fontsize=6.5, color=fg)
+
+        def half(edge) -> float:
+            return w / 2 + 0.04 if edge is not None else 0.32
+
+        def arrow(x0, x1, y0=0.0, y1=0.0):
+            ax.add_patch(FancyArrowPatch((x0, y0), (x1, y1), arrowstyle="-|>", mutation_scale=7, color=fg, lw=0.7))
+
+        for (x0, _, e0), (x1, _, e1) in itertools.pairwise(items):
+            arrow(x0 + half(e0), x1 - half(e1))
+        # The state entering each step feeds it from above.
+        for x0, x1 in ((0.0, 4.0), (5.15, 9.05)):
+            ax.plot([x0, x0, x1], [0.22, 0.7, 0.7], color=fg, lw=0.7)
+            arrow(x1, x1, 0.7, h / 2 + 0.02)
+        marks = [
+            (3.3, -0.42, "one-pass"),
+            (5.15, -0.42, "after the step"),
+            (8.35, -0.42, "one-pass"),
+            (10.2, -0.42, "after the step,\nwriter mask (E1),\nblock-local mask"),
+        ]
+        for x, y, label in marks:
+            ax.plot([x], [y], marker="^", ms=4.5, color=ink_diff(), zorder=5)
+            ax.text(x, y - 0.12, label, ha="center", va="top", fontsize=5.8, color=ink_diff())
+        for x in (1.25, 6.3):
+            ax.text(x, -0.4, "reader mask (E3)", ha="center", va="top", fontsize=5.8, color=ink_other())
+        return fig
+
+    return _plot()
+
+
+# %%
+
+rf"""
 ## Scope and method
 
 This is a small exploratory study. E1 ran at seeds 900 to 903, and E2 and E3 at 900 and 901 (with one condition at all four), one run per seed, compared with runs already stored at the same seeds. Half the `difference` contexts are labelled, with the draw of which ones fixed for the whole run, and no context of another op has a label.
@@ -194,17 +272,56 @@ Directional mute
 Block-local backprop mask
 :   The pull mask and the mute at a slice act on the gradient that reaches the parameters of the block that writes it, and on no other block. The gradient passed back to earlier blocks is plain.
 
-Writer mask
-:   The same, with the masks reaching only the output projections of each block: the attention output and the MLP down-projection. Every other parameter of the block, the readers included, learns from the plain gradient. As with the block-local mask, each block runs twice in the forward pass; here the first copy passes gradient only to the output projections, and the second to everything else.
+### The conditions
 
-The mask still acts on the gradient at the block output. In this model, that gradient passes through a normalization before it reaches each output projection, and through the MLP before it reaches the attention output. So this writer mask is not yet the cheap form the method-cost experiment had in mind. E1 tests whether masking the writers alone localizes the op, and says nothing about cost; the one-pass form of E2 is closer to the cheap one.
+The forms differ in which weights they mask and where along the block they take the gradient to mask. The next figure shows one block of the model, with the places each form masks.
+
+{where_draw()}
+
+| condition | weights masked | gradient masked at | each block runs | pull and mute weights | seeds | section |
+| --- | --- | --- | --- | --- | --- | --- |
+| backprop mask + mute | every weight before the slice | each state, through the stream | once | full | 900 to 903 | reference |
+| block-local mask + mute | every weight of the block | block output | twice | full | 900 to 903 | comparison |
+| writer mask + mute | writers | block output | twice | full | 900 to 903 | E1 |
+| one-pass writer mask | writers | projection output | once | full | 900, 901 | E2, E3 |
+| one-pass, after the step | writers | state after each step | once | full | 900, 901 | E2 |
+| one-pass, ¾ and ½ weights | writers | projection output | once | ¾ or ½ | 900, 901 (½ to 903) | E2 |
+| + readers at ⅒, ¼ and 1 | writers and readers | projection output | once | full | 900, 901 | E3 |
+
+Writer mask
+:   The block-local mask, reaching only the output projections of each block: the attention output and the MLP down-projection. Every other parameter of the block, the readers included, learns from the plain gradient. As with the block-local mask, each block runs twice in the forward pass; the first copy passes gradient only to the output projections, and the second to everything else. The mask acts on the gradient at the block output, so that gradient passes back through the last step of the block before it reaches the MLP writer, and through the MLP too before it reaches the attention writer.
+
+Split by label
+:   Within each step, the labelled contexts move to a microbatch of their own, as in the [method-cost experiment](https://github.com/z0u/sca2/pull/427), so the focus runs on them alone. The gradients of both microbatches add up to one update. Every form below runs this way.[^cost]
+
+One-pass writer mask
+:   Each block runs once, and a custom backward rule masks each output projection at its own output, position by position. The weight takes the masked gradient, and the input of the projection takes the plain one, so the backward pass costs what a plain one does. In the forward pass, this output comes before nGPT[^ngpt] normalizes it and steps the state toward it. So in the backward pass the gradient is masked after it has passed back through that step, where the writer mask of E1 masks it before. The mute holds back the part that would grow the projection output along $e_1$.
+
+After the step
+:   The one-pass writer mask, taken at the state after each step: the MLP writer at the block output, which gives it the same gradient as the writer mask of E1, and the attention writer at the state between the attention and the MLP.
+
+Reader mask
+:   Added to the one-pass writer mask: a mask on the input weights of the blocks that read slices 1 to 3, the query, key, and value projections of the attention and the up-projection of the MLP. Each block takes the pull mask of the slice it reads, scaled by the _reader strength_. At strength 1, it removes from its weight gradient what the pull mask removes from the writer of that slice.
+
+[^cost]: The focus still needs the states before any mask, which the split by label keeps to the labelled contexts, a few percent of the tokens.
+
+[^ngpt]: nGPT is the transformer variant we train: each block keeps the stream on the unit sphere, normalizing each sublayer output and stepping the state a learned fraction $\alpha$ of the way toward it.
+
+## The measurements
 
 The measurements are those of the [masking scout](/docs/m2/masking-scout/report.py). They are taken on the held-out set at the end of training, unless a figure shows them along training.
 
-- _Expected match_: how well the model completes the query of a context, against the answers that the examples allow; 1 is perfect. The score on an op is its expected match.
-- _Removal_: how far the $e_1$ edit moves the score on `difference` from its trained value toward the target null, as a share of that distance, net of the same edit along other axes. 1 is full removal.
-- _Spill_: the largest drop on another op under the edit, net in the same way. The D2.2 criterion is 0.02.
-- _Alignment_ ($\alpha$): the cosine between a state and $e_1$ (cosine similarity: 1 when the state points along $e_1$, 0 when it is at right angles to it, −1 when it points the opposite way).
+Expected match
+:   How well the model completes the query of a context, against the answers that the examples allow; 1 is perfect. The score on an op is its expected match.
+
+Removal
+:   How far the $e_1$ edit moves the score on `difference` from its trained value toward the target null, as a share of that distance, net of the same edit along other axes. 1 is full removal.
+
+Spill
+:   The largest drop on another op under the edit, net in the same way. The D2.2 criterion is 0.02.
+
+Alignment ($\alpha$)
+:   The cosine between a state and $e_1$: 1 when the state points along $e_1$, 0 when it is at right angles to it, −1 when it points the opposite way.
 """
 
 # %%
@@ -451,7 +568,7 @@ _e1_sites_alt = """
 rf"""
 ## The mask on the writers (E1)
 
-Does the op still go onto $e_1$ when only the writers are masked? Removal is the main measure, with spill beside it.
+With the readers unmasked, the labelled contexts teach each block to compute whatever helps the task, wherever it can; only the write onto the stream is held to $e_1$. Does the op still go onto the axis, and does the edit still remove it? Removal is the main measure, with spill beside it.
 
 {curves_draw(curves_data(E1), "e1", _e1_alt)}
 
@@ -497,19 +614,11 @@ _e3_sites_alt = """
 rf"""
 ## A writer mask in one backward pass (E2)
 
-The writer mask of E1 runs every block twice, so it costs what the block-local mask costs. Can a cheaper form do as well, and do lighter weights loosen the alignment? Removal and spill are the main measures, with the alignment by position beside them.
+The writer mask of E1 runs every block twice, so it costs what the block-local mask costs. Can a form that runs each block once do as well, and what do lighter weights change? Removal and spill are the main measures, with the alignment by site beside them.
 
-The _one-pass writer mask_ masks each output projection at its own output, position by position, inside a custom backward rule. The weight takes the masked gradient, and the input of the projection takes the plain one. So the backward pass costs what a plain one does.[^cost]
+Two forms run each block once (see Scope and method). The one-pass writer mask masks each writer at its own output, and the form after the step masks it at the state after its step.
 
-This mask acts before nGPT[^ngpt] normalizes the output and steps the state toward it; the E1 mask acts after. The mute then holds back the part of the gradient that would grow the projection output along $e_1$.
-
-Within each step, the labelled contexts move to a batch of their own (the split by label of the method-cost experiment), so the focus runs on them alone. The gradients of both batches add up to one update.
-
-[^cost]: The focus still needs the states before any mask, which the split by label keeps to the labelled contexts, a few percent of the tokens.
-
-A second form, _after the step_, masks each projection at the state after its step: the MLP writer at the block output (the same gradient on that writer as the E1 mask), and the attention writer at the state between the attention and the MLP. It is still one backward pass.
-
-On stored checkpoints of an E1 run, this form matched the E1 gradient on the MLP writers to float rounding. On the attention writer of block 1 it differed by about half of what the mask changes, as the one-pass form did. The rest of the E1 gradient for that writer passes through the MLP of the block.
+On stored checkpoints of an E1 run, the form after the step matched the E1 gradient on the MLP writers to float rounding. On the attention writer of block 1 it differed by about half of what the mask changes, as the one-pass form did. The rest of the E1 gradient for that writer passes through the MLP of the block.
 
 The one-pass form also ran at lighter weights: three quarters and half of both the pull mask strength and the mute weight. These ran at seeds 900 and 901, with half weights at 902 and 903 too.
 
@@ -531,9 +640,7 @@ rf"""
 
 Does masking the readers too, so that a labelled context teaches them to read the op from $e_1$, place the op more firmly? Removal and spill are the main measures.
 
-The _reader mask_ acts on the input weights of the blocks that read slices 1 to 3: the query, key, and value projections of the attention, and the up-projection of the MLP. Each block takes the pull mask of the slice it reads, scaled by the _reader strength_.
-
-At strength 1, it removes from its weight gradient what the pull mask removes from the writer of that slice, at the positions the focus picks. It ran at strengths of a tenth, a quarter and 1, beside the one-pass writer mask at full weights, at seeds 900 and 901.
+The reader mask (see Scope and method) ran at strengths of a tenth, a quarter and 1, beside the one-pass writer mask at full weights, at seeds 900 and 901.
 
 {end_table(E3, _table_caption)}
 
@@ -558,8 +665,6 @@ In this model, masking what each block writes onto the stream did most of what m
 Lighter weights and a reader mask both put more of the op on the axis, but the other ops followed in both, more than the faint mute held back. A stronger mute beside them is untried.
 
 Four runs at one label rate cannot say whether the drop in removal is real. Two runs a condition in E2 and E3 show trends, not settled differences.
-
-[^ngpt]: nGPT is the transformer variant we train: each block keeps the stream on the unit sphere, normalizing each sublayer output and stepping the state a learned fraction $\alpha$ of the way toward it.
 
 ## References
 
