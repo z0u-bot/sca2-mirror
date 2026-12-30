@@ -306,9 +306,11 @@ In this task, the size of the plain task gradient seems to follow how hard each 
 _share_alt = (
     "Two columns of line charts over epochs 4 to 400 on a log axis, for the share focus. Top row, share of (context,"
     " slice) pairs whose leader is at each role: at epoch 4 the leaders are spread over `=`, the operands and the"
-    " separator; from epoch 16 or 32 the answer line rises to about half to four-fifths, both on the base checkpoints"
-    " and in training, with the operands and `=` taking most of the rest. Bottom row, the share of contexts whose leader"
-    " is at an answer, for each slice: all three slices rise together to between a half and nearly all."
+    " separator. On the base checkpoints the answer line rises to about 0.9 by epoch 256; in training it peaks near"
+    " 0.8 at epoch 64 and falls back to about 0.6, with the operands and `=` taking the rest. Bottom row, the share of"
+    " contexts whose leader is at an answer, by slice: on the base checkpoints slices 1 and 2 reach nearly all by epoch"
+    " 64 and slice 3 follows later; in training all three peak near 0.75 to 0.85 at epoch 64, and slice 3 falls to"
+    " about 0.45 by the end."
 )
 
 _share_caption = """
@@ -330,7 +332,7 @@ We ran it with the cheap form, which picks a leader at each slice in the one bac
 
 The edit removed most of `difference`, a little less than with the base focus at the same seeds. In the run with seed 900 it also took 0.03 from another op, past the criterion; the other run took nothing. Both runs learned `difference` and the other ops about as well as the base.
 
-The figure shows where the whole mask went. Early on the leaders are spread over the `=` states, the operands and the separators. From epoch 16 or 32 they gather at the answers, both in training and when the focus is measured on the base checkpoints.
+The figure shows where the whole mask went. Early on the leaders are spread over every role. From epoch 16 or 32 they gather at the answers, both in training and when the focus is measured on the base checkpoints. On the base checkpoints they stay there, at slice 3 last. In training they drift partly off the answers after epoch 64, most at slice 3, toward the operands and `=`.
 
 {placement_draw(share_placement_data(), _share_alt, _share_caption, "grad-focus-share-placement")}
 
