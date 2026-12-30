@@ -12,7 +12,7 @@ The runs reuse the scout's training and scoring at the scout's seeds, so the upd
 `upd-mute-r2` are the comparison.
 
     MINI_PROFILE=dev bin/mini run docs/m2/writer-mask/experiment.py --app modal   # STAGE = "smoke"
-    bin/mini run docs/m2/writer-mask/experiment.py --app modal --budget 2h        # STAGE = "step4"
+    bin/mini run docs/m2/writer-mask/experiment.py --app modal --budget 2h        # STAGE = "step5"
     bin/mini status writer-mask
 """
 
@@ -89,6 +89,9 @@ CONDITIONS |= {
     "wu-mute-wreaders-r2": CHEAP | {"reader_update": True, "reader_weighted": True},
     "wu-mute-half-wreaders-r2": CHEAP
     | {"route_scale": HALF, "push": LOW_MUTE, "reader_update": True, "reader_weighted": True},
+    # The writers masked at the state after their step (`RouteSpec.writer_step`): the MLP writer as in `wr-mute-r2`,
+    # the attention writer at the state between the attention and the MLP. Still one backward pass.
+    "ws-mute-r2": CHEAP | {"writer_step": True},
     "wu-mute-half-readers-r2": CHEAP | {"route_scale": HALF, "push": LOW_MUTE, "reader_update": True},
 }
 
@@ -105,6 +108,8 @@ STEPS: dict[str, tuple[tuple[str, int], ...]] = {
     "step3": (*(("wu-mute-half-r2", s) for s in SEEDS[2:]), *(("wu-mute-3q-r2", s) for s in SEEDS[:2])),
     # The reader mask weighted by strength and focus, at full and half weights.
     "step4": tuple((c, s) for c in ("wu-mute-wreaders-r2", "wu-mute-half-wreaders-r2") for s in SEEDS[:2]),
+    # The writers masked after their step, at full weights.
+    "step5": tuple(("ws-mute-r2", s) for s in SEEDS[:2]),
 }
 """The runs each step adds, as (condition, seed). A stage runs its step and every step before it."""
 
@@ -241,7 +246,7 @@ def upto(step: str) -> tuple[tuple[str, int], ...]:
     return tuple(r for name in names[: names.index(step) + 1] for r in STEPS[name])
 
 
-STAGE = "step4"
+STAGE = "step5"
 """Which entry `main` runs: `smoke`, or a step of `STEPS`."""
 
 

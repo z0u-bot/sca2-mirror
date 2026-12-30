@@ -295,6 +295,7 @@ def method_of(c: dict[str, Any]):
             block_local=c.get("block_local", False),
             writers_only=c.get("writers_only", False),
             reader_weighted=c.get("reader_weighted", False),
+            writer_step=c.get("writer_step", False),
             writer_update=c.get("writer_update", False),
             reader_update=c.get("reader_update", False),
             scheduled_focus="tau_start" in c,
