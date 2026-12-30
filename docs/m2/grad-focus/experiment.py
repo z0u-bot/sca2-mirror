@@ -78,12 +78,15 @@ CONDITIONS: dict[str, dict[str, Any]] = {
     }
     | {"tau": None, "slice_tau": None, "selects": False, "split_rows": 24},
 }
+# The flat mask at about the strength the share focus gives each state on average by the end of training (about 0.3).
+CONDITIONS["flat-mute-03-r2"] = CONDITIONS["flat-mute-r2"] | {"route_scale": 0.3}
 BASE_OF = {"grad-mute-r2": BASE, "share-each-mute-r2": SHARE_BASE}
 
 STEPS: dict[str, tuple[tuple[str, int], ...]] = {
     "step1": tuple(("grad-mute-r2", s) for s in SEEDS[:2]),
     "share1": tuple(("share-each-mute-r2", s) for s in SEEDS[:2]),
     "flat1": tuple(("flat-mute-r2", s) for s in SEEDS[:2]),
+    "flat03": tuple(("flat-mute-03-r2", s) for s in SEEDS[:2]),
 }
 
 PREFIX = "reports/m2/grad-focus"
@@ -306,7 +309,7 @@ def upto(step: str) -> tuple[tuple[str, int], ...]:
     return tuple(r for name in names[: names.index(step) + 1] for r in STEPS[name])
 
 
-STAGE = "flat1"
+STAGE = "flat03"
 """Which entry `main` runs: `smoke`, or a step of `STEPS`."""
 
 
