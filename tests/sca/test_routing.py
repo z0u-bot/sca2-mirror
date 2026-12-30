@@ -941,7 +941,11 @@ SPLIT_SPECS = {
     ),  # fmt: skip
     "update mute": RouteSpec(update_mute=True, push_unlabelled=True),
     "gradient share focus, block-local": RouteSpec(
-        tau=1.0, focus_gradient=True, focus_gradient_share=True, block_local=True, push_outward=True,
+        tau=1.0,
+        focus_gradient=True,
+        focus_gradient_share=True,
+        block_local=True,
+        push_outward=True,
         push_unlabelled=True,
     ),  # fmt: skip
     "reader mask": RouteSpec(reader_mask=True),
