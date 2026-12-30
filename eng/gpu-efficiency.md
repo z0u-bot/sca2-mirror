@@ -41,3 +41,31 @@ On L4, four ex-2.2.13 runs each, one per single-use container:
 That's about 4.5× less wall time per task. Scoring was 477 GPU-minutes of ex-2.2.13, so at this ratio it would have been about 100.
 
 Old and new code agree on the GPU to float32 rounding (largest absolute difference 6e-6 over about 10,000 scalars per run), and so does the *same* code run in two containers: in two of the four runs, the old code alone gave results that differed at that level. So the scoring pass is reproducible across GPU containers to rounding and not to the bit, even with the deterministic flags, which means a re-run can change the content hash of a score artifact. In ex-2.2.x the step downstream of the scores is `publish_results`, a CPU task, so a re-run that moves a hash costs one cheap re-publish; a step that feeds scores into more GPU work would pay more.
+
+## What we measured: the split step (2026-12-30)
+
+A split step (`sca.routing.make_split_routed_step`) trains on a batch whose labelled contexts have been moved to a microbatch of their own. It first ran the two microbatches as two programs: the unlabelled windows forward and backward, then the labelled contexts forward for the focus of the mask, forward again, and backward. The labelled microbatch holds a tenth of the tokens, but at our width a pass costs about the same whatever its size, so it added about 0.8 ms to a 1.8 ms plain step.
+
+The step now runs both microbatches as one batch. The labelled contexts sit four to a row after the unlabelled windows, and an attention mask keeps each to itself. The backward pass is written out block by block, with the masks applied to the gradient passed between blocks, so the focus reads the states of the same forward pass. Weights that need a gradient from each kind of context on its own (the writers under an update mute, the readers under a reader mask) are applied once to each group of rows.
+
+Time per step on an L40S, in a scan of 16, on synthetic batches of the recipe's shape (`docs/m2/split-speed`; the plain step took 1.8 to 1.9 ms in the same containers):
+
+| recipe | mixed batches | split, before | split, now |
+| --- | --: | --: | --: |
+| focused backprop mask, directional mute | 2.2 ms | 2.6 ms | 2.1 ms |
+| block-local mask and mute | 3.4 ms | 4.1 ms | 3.2 ms |
+| masks on the writers' weight gradients | 2.0 ms | 2.4 ms | 2.3 ms |
+| focused mask, update mute on the writers | 3.4 ms | 2.6 ms | 2.3 ms |
+
+Inside the training loop on the recipe's corpus the first recipe took 2.55 ms a step before and 2.10 ms now, records and validation included, so a 400-epoch run takes about 220 s of steps in place of 270 s.
+
+What the measurements say about where the time goes now:
+
+- The split step now takes about 0.3 ms more than the plain step. About half of that would follow from the batch itself: the labelled rows add 6 windows to the 64, and XLA's count of bytes moved rises by the same share.
+- Recomputing each block's activations on the way back (`checkpoint=True`, the default, as in the model's own training path) is a little faster than storing them, as the pack HLO scout would predict: the step then works within the card's cache.
+- The writers' recipe gained little, because its masks are read inside the blocks on the way forward, so its focus still takes a forward pass of its own over the labelled contexts. On mixed batches that recipe is the faster one.
+- At our width the split pays for itself only where the mixed step runs backward twice (the update mute, the reader mask). For the backprop masks it costs what the mixed step costs.
+- The host is not the limit. Drawing a batch and splitting it took about 1.6 ms on one core and now takes about 0.8 ms (the sampler looks lines up in a table in place of searching for them; the batches are the same, value for value), against 2.1 ms for the step, and the draw runs on its own thread.
+- Letting XLA replay the 16-step scan as one CUDA graph (`--xla_gpu_enable_command_buffer=+WHILE`) changed nothing we could measure, and unrolling the loop as well failed with a CUDA error on jaxlib 0.11.
+
+On the CPU the new step's gradient matches the old one to rounding, about 2 parts in 10 million over 14 recipes, the size of the difference between the old split step and the mixed step. On the card any two of these programs differ by much more: between 1 part in 10,000 and 4 in 1,000 of the gradient, depending on the container's compiled programs, and by the same amount whichever pair is compared (old and new split, or old split and mixed). We have not traced the cause; reduced-precision matrix products on the card (TF32) would fit the size. So on a card, "the same up to rounding" means a few parts in a thousand for one gradient.

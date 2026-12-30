@@ -66,19 +66,24 @@ RECIPES: dict[str, dict[str, Any]] = {
     "writers": mc._FOCUS | {"push_outward": True, "push_unlabelled": True, "writer_update": True},
     # The focused mask with the mute on the writers' update.
     "update-mute": mc._FOCUS | {"update_mute": True},
+    # The stream recipe built up a part at a time, to see what each part costs: the focus alone (with a push on
+    # every context, as a mask), the focus that selects positions and slices, and the clean embedding table. The
+    # stream recipe then swaps the push for the outward mute on unlabelled contexts.
+    "part-focus": {"tau": mc.TAU, "slice_tau": mc.TAU, "scheduled_focus": True},
+    "part-select": {k: v for k, v in mc._FOCUS.items() if k != "clean_embedding"},
+    "part-clean": mc._FOCUS,
 }
 """Recipe → the `RouteSpec` options timed."""
+MAIN_RECIPES: tuple[str, ...] = ("stream", "block-local", "writers", "update-mute")
 BASE_FLAGS = "--xla_cpu_enable_concurrency_optimized_scheduler=false"
 """The project's `XLA_FLAGS` (`[tool.mini] env`)."""
 STEP_VARIANTS: dict[str, dict[str, Any]] = {
-    "base": dict(recipes=tuple(RECIPES)),
+    "base": dict(recipes=MAIN_RECIPES),
+    "parts": dict(recipes=("part-focus", "part-select", "part-clean")),
     # XLA replays runs of kernels as CUDA graphs (command buffers), by default without loops. The loop dispatches
-    # 16 steps as one scan, so these two let a graph span the scan: loops allowed, and loops unrolled as well.
+    # 16 steps as one scan, so this lets a graph span the scan. (Unrolling the loop as well,
+    # `--xla_gpu_command_buffer_unroll_loops=true`, failed with a CUDA error: child graph nodes not supported.)
     "while": dict(recipes=("stream",), flags="--xla_gpu_enable_command_buffer=+WHILE"),
-    "unroll": dict(
-        recipes=("stream",),
-        flags="--xla_gpu_enable_command_buffer=+WHILE --xla_gpu_command_buffer_unroll_loops=true",
-    ),
 }
 """One `time_steps` task per entry, each in a container of its own: the recipes it times, and the XLA flags it adds
 to the project's."""
@@ -251,13 +256,19 @@ def time_steps(card: str, variant: str, recipes: tuple[str, ...] = tuple(RECIPES
 def loop_one(kind: str, config, condition: dict, anchor: dict, anti: dict, corpus, labels, probes, holdout,
              traj_stride: int, label: str, model_seed: int) -> dict:  # fmt: skip
     """Train *condition* for `STOP` epochs with the masking scout's task, with the old or the new split step, and
-    time it: the steps between trajectory records, the host's batch draw, and its split.
+    time it: the steps between trajectory records, the host's batch draw, and its split. The scout's own work at
+    each record (`on_record`) runs under a profiler.
     """
     import jax
 
     import sca.compute.routing as loop
     from mini.runs import gpu_name
 
+    import cProfile
+    import io
+    import pstats
+
+    profile = cProfile.Profile()
     spent = {"draw": 0.0, "split": 0.0, "record": 0.0}
     marks: list[tuple[float, int]] = []
     n_batches = [0]
@@ -281,7 +292,9 @@ def loop_one(kind: str, config, condition: dict, anchor: dict, anti: dict, corpu
         def recorded(index, model):
             t0 = time.perf_counter()
             jax.block_until_ready(jax.tree.leaves(model))
+            profile.enable()
             on_record(index, model)
+            profile.disable()
             marks.append((time.perf_counter(), index))
             spent["record"] += time.perf_counter() - t0
 
@@ -312,7 +325,10 @@ def loop_one(kind: str, config, condition: dict, anchor: dict, anti: dict, corpu
     (t_first, i_first), (t_last, i_last) = marks[1], marks[-2]
     steps = (i_last - i_first) * traj_stride
     traj = done["traj"]
+    text = io.StringIO()
+    pstats.Stats(profile, stream=text).sort_stats("cumulative").print_stats(30)
     return {
+        "record_profile": text.getvalue(),
         "kind": kind,
         "gpu": gpu_name(),
         "total_s": total,
