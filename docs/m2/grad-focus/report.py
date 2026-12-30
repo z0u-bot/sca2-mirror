@@ -10,10 +10,10 @@ r"""
 
 /// tip |
 <!-- lede -->
-We tried choosing where the update mask acts from the task gradient at each state, rather than from how far the state leans along $e_1$. When we focused on the size of the gradient, the mask went to an `=` state, and little of the op went onto $e_1$. When we focused on the share of the gradient that lies along $e_1$, the mask went mostly to the answers. The edit then removed most of the op, a little less than with the base focus.
+We chose where the update mask acts from the task gradient at each state, rather than from how far the state leans along $e_1$. Focused on the size of the gradient, the mask went to an `=` state, and little of the op went onto $e_1$. Focused on the share of the gradient along $e_1$, it went mostly to the answers, and the edit removed most of the op, a little less than with the base focus.
 ///
 
-The best mask so far, from the [update-mask experiment](/docs/m2/update-mask/report.py), decides where to act on a labelled `difference` context from how far each state already lies along $e_1$. Here the task gradient at each state decides instead, which needs no existing lean to start from. We hoped it would find the states the answer depends on.
+The best mask so far, from the [update-mask experiment](/docs/m2/update-mask/report.py), picks where to act on a labelled `difference` context by how far each state already lies along $e_1$. The task gradient needs no existing lean to start from, and we hoped it would find the states the answer depends on.
 
 Under the size focus, the mask went to an `=` state at every checkpoint in both runs. That state was mostly at slice 1, and most often in the first example. The edit removed a fifth to a third of `difference`, where the base removes most of it. Spill stayed near zero, and the model learned about as well as with the base focus. With two runs we can't tell whether the position, the slice, or masking only one state per context accounts for the low removal.
 
@@ -324,19 +324,19 @@ _share_caption = """
 f"""
 ## The share along $e_1$
 
-The size of the gradient follows how hard a prediction is, whatever direction it points. So we tried a score that looks at its direction instead: the size of the component along $e_1$, divided by the size of the rest. A state scores high where the task would push it along $e_1$ more than off it, whether it is hard to predict or not.
+This focus scores a state by the direction of its gradient: the size of the component along $e_1$, divided by the size of the rest. A state scores high where the task would push it along $e_1$ more than off it, however hard it is to predict.
 
-We ran it with the cheap form. This form picks a leader (the state that gets the whole mask) at each slice, inside the one backward pass the update mask already makes. Its base is the update-mask condition with the same form of focus, slice by slice, on $|\\alpha|$. The runs trained on batches split by label.
+It runs in the cheap form, which picks a leader (the state that gets the whole mask) at each slice, inside the one backward pass the update mask already makes. Its base is the update-mask condition with the same slice-by-slice focus on $|\\alpha|$. The runs trained on batches split by label.
 
 {end_table(_table_caption, ((ex.SHARE_BASE, SHARE_BASE_RUNS), (SHARE, SHARE_RUNS)))}
 
 The edit removed most of `difference`, a little less than with the base focus at the same seeds. In the run with seed 900 it also took 0.03 from another op, past the criterion; the other run took nothing. Both runs learned `difference` and the other ops about as well as the base.
 
-The figure shows where the whole mask went. Early on the leaders are spread over every role. From epoch 16 or 32 they gather at the answers, both in training and when the focus is measured on the base checkpoints. On the base checkpoints they stay there, at slice 3 last. In training they drift partly off the answers after epoch 64, most at slice 3, toward the operands and `=`.
+Early on, the leaders are spread over every role. From epoch 16 or 32 they gather at the answers, both in training and when the focus is measured on the base checkpoints. On the base checkpoints they stay there (slice 3 arrives last); in training they drift partly off the answers after epoch 64, toward the operands and `=`, most at slice 3.
 
 {placement_draw(share_placement_data(), _share_alt, _share_caption, "grad-focus-share-placement")}
 
-So by direction, the gradient points to roughly the states the $|\\alpha|$ focus picks. It gets there without first needing a lean along $e_1$. But by epoch 32 the base runs already had a lean, so the measurement on their checkpoints may partly follow it. Two runs are few, and the gap in removal is small beside the spread between seeds.
+So by direction, the gradient points to roughly the states the $|\\alpha|$ focus picks, without first needing a lean along $e_1$. But by epoch 32 the base runs already had a lean, so the measurement on their checkpoints may partly follow it. Two runs are few, and the gap in removal is small beside the spread between seeds.
 """
 
 # %%
@@ -352,11 +352,11 @@ Each step first runs a plain backward pass to get these gradients. It then gives
 
 Only the gradient off $e_1$ is masked, and no gradient is scaled up. The extra pass costs about 40% more per step. A cheaper form normalizes each slice on its own, which fits inside the one backward pass the update mask already makes; the share focus below uses it.
 
-The share focus scores each state by $|g_1| / \lVert g_{\perp} \rVert$, the size of the gradient along $e_1$ over the size of the rest, and takes its leader at each slice on its own. The log of this score spreads about ten times wider than that of $|\alpha|$. So $\tau$ eases from 10 to 1 by epoch 100, ten times the base schedule. On the base checkpoints, $\tau = 1$ gives each slice about the share of mask that the $|\alpha|$ focus gives at 0.1. The mask and mute weights are those of the base, `upd-each-mute-r2`.
+The share focus scores each state by $|g_1| / \lVert g_{\perp} \rVert$, the size of the gradient along $e_1$ over the size of the rest, in the cheaper form. The log of this score spreads about ten times wider than that of $|\alpha|$, so $\tau$ eases from 10 to 1 by epoch 100. On the base checkpoints, $\tau = 1$ gives each slice about the share of mask that the $|\alpha|$ focus gives at 0.1. The mask and mute weights are those of the base, `upd-each-mute-r2`.
 
 We also measured a focus on $|g_1|$ alone on the base checkpoints. Like the size, it led at the `=` states, so we did not train it.
 
-Everything else, seeds included, is the base condition. Both conditions kept checkpoints along training, so the gradient focus could also be measured on the base runs without training.
+Everything else, seeds included, is the base condition of each focus. Both conditions kept checkpoints along training, so the gradient focus could also be measured on the base runs without training.
 
 ## References
 
