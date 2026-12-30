@@ -9,13 +9,15 @@ r"""
 
 /// tip |
 <!-- lede -->
-We limited the block-local backprop mask and its mute to the writers of each block (the attention and MLP output projections); the readers learned from the plain gradient. The op still went onto $e_1$ at the answers, and spill stayed within the D2.2 criterion in all four runs.
+We limited the block-local backprop mask and its mute to the writers of each block (the attention and MLP output projections); the readers learned from the plain gradient. The op still went onto $e_1$ at the answers, and spill stayed within the D2.2 criterion in all four runs. A form that masks each writer in one backward pass did about as well, with less on the axis; lighter weights or a mask on the readers moved more onto the axis, the other ops too.
 ///
 
 The edit removed a little less than with the whole block masked, and about as much as with the mask and mute on the backprop. The op lay less far along $e_1$ at slice 2, and at slice 3 it spread a little beyond the answers.
 
 Observations
 :   [E1](#the-mask-on-the-writers-e1): with only the writers masked, the op went onto $e_1$ at the answers and spill stayed within the criterion in four runs of four, with a little less removal than with the whole block masked.
+:   [E2](#a-writer-mask-in-one-backward-pass-e2): a writer mask in one backward pass kept spill within the criterion at removal about as in E1, with the op less far along $e_1$; at half weights one run of four went over the criterion.
+:   [E3](#a-mask-on-the-readers-e3): a mask on the readers raised removal and spill together; at a quarter strength spill passed 0.1, and at full strength the edit broke every op.
 
 In the [update-mask experiment](/docs/m2/update-mask/report.py), the focused pull mask and a directional mute acted on each block at the slice it writes, on every parameter of the block: the readers, which take in the state, and the writers, which put the result back onto the stream.[^stream] With the focus over slices and the mute, that _block-local backprop mask_ placed the op on $e_1$ and kept spill within the D2.2 criterion in every run.
 
@@ -77,6 +79,13 @@ SHOWN = {
     FLAT_FAINT: "backprop mask + mute",
     ex.BASE: "block-local mask + mute",
     "wr-mute-r2": "writer mask + mute",
+    "wu-mute-r2": "one-pass writer mask",
+    "ws-mute-r2": "one-pass, after the step",
+    "wu-mute-3q-r2": "one-pass, ¾ weights",
+    "wu-mute-half-r2": "one-pass, ½ weights",
+    "wu-mute-wreaders-t-r2": "+ readers at ⅒",
+    "wu-mute-wreaders-q-r2": "+ readers at ¼",
+    "wu-mute-wreaders-r2": "+ readers at 1",
 }
 
 
@@ -87,6 +96,11 @@ def of_condition(kind: str) -> list[str]:
 BACKPROP_MUTE = of_condition(FLAT_FAINT)
 BLOCK = of_condition(ex.BASE)
 WRITER = of_condition("wr-mute-r2")
+CHEAP = of_condition("wu-mute-r2")
+STEP = of_condition("ws-mute-r2")
+THREE_Q = of_condition("wu-mute-3q-r2")
+HALF = of_condition("wu-mute-half-r2")
+READERS = [of_condition(k) for k in ("wu-mute-wreaders-t-r2", "wu-mute-wreaders-q-r2", "wu-mute-wreaders-r2")]
 
 # The controls of the anneal confirmation (no anchor, no mask, seeds 712 to 719), for the range of plain training.
 _AXES = fetch_optional(ac.AXES_REF) or {"runs": []}
@@ -162,7 +176,7 @@ SEED_MARKS = {900: "o", 901: "s", 902: "D", 903: "^"}
 r"""
 ## Scope and method
 
-This is a small exploratory study: one condition at seeds 900 to 903, one run per seed, compared with runs already stored at the same seeds. Half the `difference` contexts are labelled, with the draw of which ones fixed for the whole run, and no context of another op has a label.
+This is a small exploratory study. E1 ran at seeds 900 to 903, and E2 and E3 at 900 and 901 (with one condition at all four), one run per seed, compared with runs already stored at the same seeds. Half the `difference` contexts are labelled, with the draw of which ones fixed for the whole run, and no context of another op has a label.
 
 Every run starts from the best condition of the [update-mask experiment](/docs/m2/update-mask/report.py), and those runs are the main comparison. That condition has
 (a) a pull mask on slices 1 to 3, focused on the size of the alignment over positions and slices and sharp by epoch 100, with its strength ramped in over 40 epochs and held to the end,
@@ -460,6 +474,68 @@ At slice 3 the answers of `difference` lie a little less far along $e_1$ than wi
 
 # %%
 
+if not (
+    len(CHEAP) == 2 and len(STEP) == 2 and len(THREE_Q) == 2 and len(HALF) == 4 and all(len(r) == 2 for r in READERS)
+):
+    stop("Results to come.")
+
+E2 = WRITER + CHEAP + STEP + THREE_Q + HALF
+E3 = CHEAP + [lab for r in READERS for lab in r]
+_e2_sites_alt = """
+    With the writer mask in one pass the states lie less far along e1 than with the block-output writer mask, the
+    op at most about 0.07 at slice 2; masked after the step a little further. At lower weights the op lies further
+    along e1 at slices 3 and 4 and spreads beyond the answers there, and the other ops follow it at slice 3; at
+    slice 2 half weights reach about as far as the form after the step. Line charts by position, one row per slice and one column per condition.
+"""
+_e3_sites_alt = """
+    With a reader mask, the answers lie further along e1 the stronger the mask, the other ops with difference: at a
+    tenth a little further than without, at a quarter the other ops about as far as difference at slices 3 and 4,
+    and at full strength every op lies far along e1 at the answers of every slice, slice 1 included. Line charts by position, one row per slice and one column per
+    condition, on a taller scale than the other figures.
+"""
+
+rf"""
+## A writer mask in one backward pass (E2)
+
+The writer mask of E1 runs every block twice, so it costs what the block-local mask costs. Can a cheaper form do as well, and do lighter weights loosen the alignment? The main measures are removal and spill, with the alignment by position beside them.
+
+The _one-pass writer mask_ masks each output projection at its own output, position by position, inside a custom backward rule: the weight takes the masked gradient and the input of the projection takes the plain one, so the backward pass costs what a plain one does.[^cost] It masks before nGPT normalizes the output and steps the state toward it, where the E1 mask acts after. The mute then holds back the part of the gradient that would grow the projection output along $e_1$. The labelled contexts move to a batch of their own within each step (the split by label of the method-cost experiment), so the focus runs on them alone; the gradients of both batches add up to one update.
+
+[^cost]: The focus still needs the states before any mask, which the split by label keeps to the labelled contexts, a few percent of the tokens.
+
+A second form, _after the step_, masks each projection at the state after its step instead: the MLP writer at the block output, which gives the gradient of the E1 mask on that writer, and the attention writer at the state between the attention and the MLP. It is still one backward pass. On stored checkpoints of an E1 run, it matched the E1 gradient on the MLP writers exactly, while on the attention writer of block 1 it differed by about half of what the mask changes, as the one-pass form did; the rest of the E1 gradient for that writer passes through the MLP of the block.
+
+The one-pass form also ran at lighter weights: three quarters and half of both the pull mask strength and the mute weight. These ran at seeds 900 and 901, with half weights at 902 and 903 too.
+
+{end_table(E2, _table_caption)}
+
+Every one-pass condition at full or three-quarter weights kept spill within the criterion, at removal about as in E1. Half weights did not: one run went over the criterion and another removed less than any other run here.
+
+{sites_draw(sites_data(E2), _e2_sites_alt, "e2")}
+
+The one-pass writer mask leaves less on the axis than the E1 form: the op lies at most a little over half as far along $e_1$ at slice 2, and a little more spreads beyond the answers at slices 3 and 4. Masked after the step, the op lies a little further along at slice 2, short of the E1 form. Lighter weights move more of the op onto $e_1$ at slices 3 and 4, beyond the answers too, but the other ops follow it at slice 3. At slice 2, three-quarter weights leave the op about where it was, and half weights move it a little further, about as far as the form after the step does.
+"""
+
+# %%
+
+rf"""
+## A mask on the readers (E3)
+
+Does masking the readers too, so that a labelled context teaches them to read the op from $e_1$, place the op more firmly? The main measures are removal and spill.
+
+The _reader mask_ acts on the input weights of the blocks that read slices 1 to 3: the query, key and value projection of the attention, and the up-projection of the MLP. Block $i$ takes the pull mask of the slice it reads, scaled by the _reader strength_: at 1 it removes from its weight gradient what the pull mask removes from the writer of that slice, at the positions the focus picks. It ran at strengths of a tenth, a quarter and 1, beside the one-pass writer mask at full weights, at seeds 900 and 901.
+
+{end_table(E3, _table_caption)}
+
+The reader mask raised removal and spill together. At a tenth, removal rose a little and one run went over the spill criterion; at a quarter, spill passed 0.1 in both runs; at full strength the edit broke every op.
+
+{sites_draw(sites_data(E3), _e3_sites_alt, "e3")}
+
+The stronger the reader mask, the further the answers lie along $e_1$, those of the other ops as well as of `difference`. At a quarter the other ops lie about as far as `difference` at slices 3 and 4. At full strength the answers of every op lie far along $e_1$ at every slice, slice 1 included. When a labelled context teaches the readers to read only $e_1$, the model seems to send much of everything through $e_1$, more than the faint mute holds back.
+"""
+
+# %%
+
 r"""
 ## Discussion
 
@@ -467,7 +543,9 @@ Masking only the writers was enough to place the op on $e_1$ in these runs, at a
 
 In this model, masking what each block writes onto the stream did most of what masking the whole block did. That favors gradient routing as an update mask on a few weights, the shape that the method-cost experiment found might cost about a plain step. The form here still masks the gradient at the block output, though. The cheap form would mask it at each output projection itself, inside the normalization of each block, and that may change the result.
 
-Four runs at one label rate cannot say whether the drop in removal is real. Masking the readers alone, which the update-mask experiment also left out, would say more about which part of the block matters.
+The one-pass form (E2) gives up a little of the E1 alignment and keeps its removal and spill, at about the cost of a plain step. The two forms differ mostly at the attention writer, whose gradient in E1 passes through the MLP of its block before the mask. Lighter weights and a reader mask both put more of the op on the axis, but the other ops followed in both, more than the faint mute held back; a stronger mute beside them is untried.
+
+Four runs at one label rate cannot say whether the drop in removal is real. Two runs a condition in E2 and E3 show trends, not settled differences.
 
 ## References
 
