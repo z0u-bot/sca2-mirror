@@ -333,7 +333,8 @@ def curves_data(labels: list[str]) -> dict:
                 gates = [float(np.mean(np.array(sel["along"][str(e)]["gate"])[:, :-1])) for e in at]
                 gates.append(float(np.mean(np.array(sel["gate"])[:, :-1])))
                 at.append(ex.EPOCHS)
-                strength = np.interp(at, epoch, np.asarray(t["weight"], float))  # the recorded weight has the scale in it
+                # The recorded weight already has the route scale in it.
+                strength = np.interp(at, epoch, np.asarray(t["weight"], float))
                 mean_gate = {"epoch": at, "value": (np.array(gates) * strength).tolist()}
             runs.append({
                 "seed": RUNS[lab]["model_seed"],
