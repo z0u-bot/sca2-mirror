@@ -273,7 +273,7 @@ Block-local backprop mask
 
 ### The conditions
 
-The forms differ in which weights they mask and where along the block they take the gradient to mask. The diagram shows the second difference: the gradient flows back from right to left, so the further left a mark sits, the more of the block the gradient has passed back through before it is masked. The table lists every condition, with the section that reports it.
+The forms differ in which weights they mask and where along the block they take the gradient to mask. The diagram shows the second difference: the gradient flows back from right to left, so the further left a mark is, the more of the block the gradient has passed back through before it is masked. The table lists every condition, with the section that reports it.
 
 {where_draw()}
 
