@@ -17,7 +17,7 @@ The best mask so far, from the [update-mask experiment](/docs/m2/update-mask/rep
 
 Under the size focus, the mask went to an `=` state at every checkpoint in both runs. That state was mostly at slice 1, and most often in the first example. The edit removed a fifth to a third of `difference`, where the base removes most of it. Spill stayed near zero, and the model learned about as well as with the base focus. With two runs we can't tell whether the position, the slice, or masking only one state per context accounts for the low removal.
 
-Under the share focus, the edit removed 0.69 and 0.81 of `difference`, against 0.82 and 0.88 for its base at the same seeds. One of the two runs spilled past the D2.2 criterion. With no focus at all, the same mask left the model open to an edit along any axis, which removed most of `difference` as well, so the focus does much of the work. Since this focus also starts without a lean, more seeds may be worth running.
+Under the share focus, the edit removed 0.69 and 0.81 of `difference`, against 0.82 and 0.88 for its base at the same seeds. One of the two runs spilled past the D2.2 criterion. We also tried the same mask with no focus at all. Then an edit along any axis removed two-thirds or more of `difference`, not far short of the $e_1$ edit, so the focus does much of the work. The share focus also starts without a lean, so more seeds may be worth running.
 """
 
 # %%
@@ -425,9 +425,13 @@ It runs in the cheap form, which picks a leader (the state that gets the whole m
 
 The edit removed most of `difference`, a little less than with the base focus at the same seeds. In the run with seed 900 it also took 0.03 from another op, past the criterion; the other run took nothing. Both runs learned `difference` and the other ops about as well as the base.
 
-To see how much the focus does, we also trained the base with no focus at all: the mask at full strength on every position of a labelled context at slices 1 to 3, with the same update mask, mute, clean table and split batches. Both runs learned every op more slowly and ended lower, `difference` near 0.6 where the focused runs reach about 0.7. The $e_1$ edit took nearly all of `difference`, but so did an edit along any other axis, two-thirds or more of it, along with much of the other ops. So little is left net of those edits, and the negative spill means the $e_1$ edit cost the other ops less than a typical axis did. The scout found the same fragility with its fixed masks over whole contexts (E2). The focus is doing much of the work here.
+How much does the focus do? To find out, we also trained the base with no focus at all. The mask acted at full strength on every position of a labelled context, at slices 1 to 3. The update mask, mute, clean table and split batches stayed the same.
 
-By position, the two focuses leave the states in much the same shape: `difference` lies along $e_1$ at the answers and hardly anywhere else. Without a focus, it also lies along $e_1$ at other positions, and at slice 2 the other ops lie along it at the answers about as far as `difference` does at the focused answers. Under the share focus the answers lie a little further along $e_1$ at slices 3 and 4. At slice 1 the other ops lie as far along $e_1$ as `difference` does, at about a tenth, where with the base focus they lie about half as far.
+Both unfocused runs learned every op more slowly and ended lower: `difference` near 0.6, where the focused runs reach about 0.7. The $e_1$ edit took nearly all of `difference`. But an edit along any other axis took two-thirds or more of it too, along with much of the other ops. So little is left net of the edits along other axes. The spill came out negative, which means the $e_1$ edit cost the other ops less than a typical axis did. The scout found the same fragility with its fixed masks over whole contexts (E2). So the focus does much of the work here.
+
+By position, the two focuses leave the states in much the same shape: `difference` lies along $e_1$ at the answers and hardly anywhere else. Without a focus, `difference` also lies along $e_1$ at other positions. And at slice 2, the other ops lie along $e_1$ at the answers about as far as `difference` does at the focused answers.
+
+The share focus differs from the base focus in two smaller ways. The answers lie a little further along $e_1$ at slices 3 and 4. And at slice 1 the other ops lie as far along $e_1$ as `difference` does, at about a tenth; with the base focus they lie about half as far.
 
 {sites_draw(sites_data(at_seeds(SHARE_BASE_RUNS) + SHARE_RUNS + FLAT_RUNS), _share_sites_alt, "share")}
 
