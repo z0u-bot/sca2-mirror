@@ -29,7 +29,7 @@ Flat mask
 
 Under the size focus, the mask went to an `=` state at every checkpoint in both runs. That state was mostly at slice 1, and most often in the first example. The edit removed a fifth to a third of `difference`, where the base removes most of it. Spill stayed near zero, and the model learned about as well as with the base focus. With two runs we can't tell whether the position, the slice, or masking only one state per context accounts for the low removal.
 
-Under the share focus, the edit removed 0.69 and 0.81 of `difference`, against 0.82 and 0.88 for its base at the same seeds. One of the two runs spilled past the D2.2 criterion. We also tried the same mask with no focus at all. Then an edit along any axis removed two-thirds or more of `difference`, not far short of the $e_1$ edit, so the focus does much of the work. The share focus also starts without a lean, so more seeds may be worth running.
+Under the share focus, the edit removed 0.69 and 0.81 of `difference`, against 0.82 and 0.88 for its base at the same seeds. One of the two runs spilled past the D2.2 criterion. We also tried the same mask with no focus, at full strength and at 0.3, about the mean strength the share focus gives a state. At full strength the model learned slowly and an edit along any axis removed most of `difference`. At 0.3 it learned as fast as the focused runs, but one run spilled 0.24 and the other kept little removal net of the other axes. So the focus seems to matter most for how selective the edit is. The share focus also starts without a lean, so more seeds may be worth running.
 """
 
 # %%
@@ -63,13 +63,14 @@ def fetch_optional(ref: str) -> Any | None:
 OPS: tuple[str, ...] = tuple(ex.OP_NAMES)
 D = OPS.index(ex.ANCHORED_OP)
 OTHER = [o for o in range(len(OPS)) if o != D]
-GRAD, SHARE, FLAT = "grad-mute-r2", "share-each-mute-r2", "flat-mute-r2"
+GRAD, SHARE, FLAT, FLAT03 = "grad-mute-r2", "share-each-mute-r2", "flat-mute-r2", "flat-mute-03-r2"
 SHOWN = {
     ex.BASE: "focus on |α| (base)",
     GRAD: "focus on the gradient",
     ex.SHARE_BASE: "focus on |α|, slice by slice (base)",
     SHARE: "focus on the gradient share along e₁",
     FLAT: "no focus (flat mask)",
+    FLAT03: "flat mask at 0.3",
 }
 
 _BASE = {
@@ -97,6 +98,7 @@ def of_condition(kind: str) -> list[str]:
 
 BASE_RUNS, GRAD_RUNS = of_condition(ex.BASE), of_condition(GRAD)
 SHARE_BASE_RUNS, SHARE_RUNS, FLAT_RUNS = of_condition(ex.SHARE_BASE), of_condition(SHARE), of_condition(FLAT)
+FLAT03_RUNS = of_condition(FLAT03)
 SEEDS = sorted({RUNS[lab]["model_seed"] for lab in GRAD_RUNS})
 
 
@@ -297,6 +299,145 @@ def sites_draw(data: dict, alt_text: str, name: str) -> str:
     return _plot()
 
 
+_CONTROL_TRAJ: dict[str, dict] = {
+    lab: r["traj"] for lab, r in (fetch_optional(ms.fc.ac.FINISHED_TRAJ_REF) or {}).items() if lab.startswith("control")
+}
+SEED_MARKS = {900: "o", 901: "s", 902: "D", 903: "^"}
+
+
+def curves_data(labels: list[str]) -> dict:
+    """Expected match along training on `difference` and on the other ops (mean), as trained and under the e₁ edit,
+    one column per condition, with the schedules of the mask strength, the focusing temperature and the mute weights
+    underneath, and the range of the controls behind.
+    """
+
+    def pair(e) -> dict:
+        e = np.asarray(e)
+        return {"difference": e[:, D].tolist(), "other": e[:, OTHER].mean(axis=1).tolist()}
+
+    control = [pair(t["eem_per_op"]) for t in _CONTROL_TRAJ.values()]
+    out = []
+    for kind in dict.fromkeys(RUNS[lab]["kind"] for lab in labels):
+        cond = RUNS[next(lab for lab in labels if RUNS[lab]["kind"] == kind)]["condition"]
+        runs = []
+        for lab in (lab for lab in labels if RUNS[lab]["kind"] == kind):
+            t = RUNS[lab]["traj"]
+            epoch = np.asarray(t["epoch"], float)
+            mute = np.asarray(t["anti_weight"], float)
+            sel = SELECTION.get(lab)
+            mean_gate = None
+            if sel:  # the mean mask strength over states, measured at each kept checkpoint and at the end
+                at = sorted(int(e) for e in sel.get("along", {}))
+                gates = [float(np.mean(np.array(sel["along"][str(e)]["gate"])[:, :-1])) for e in at]
+                gates.append(float(np.mean(np.array(sel["gate"])[:, :-1])))
+                at.append(ex.EPOCHS)
+                strength = np.interp(at, epoch, np.asarray(t["weight"], float))  # the recorded weight has the scale in it
+                mean_gate = {"epoch": at, "value": (np.array(gates) * strength).tolist()}
+            runs.append({
+                "seed": RUNS[lab]["model_seed"],
+                "epoch": epoch.tolist(),
+                "clean": pair(t["eem_per_op"]),
+                "edited": pair(t["eem_per_op_edited"]),
+                "mask": t["weight"],
+                "mean_gate": mean_gate,
+                "tau": None if cond["tau"] is None else [ms._focus_taus(cond, e)[0] for e in epoch],
+                "mute_first": mute[:, 1].tolist(),
+                "mute_last": mute[:, -1].tolist(),
+            })  # fmt: skip
+        out.append({"name": SHOWN[kind], "runs": runs})
+    return {
+        "control": {
+            "epoch": next(iter(_CONTROL_TRAJ.values()))["epoch"],
+            **{
+                k: {"lo": np.min([c[k] for c in control], axis=0).tolist(), "hi": np.max([c[k] for c in control], axis=0).tolist()}
+                for k in ("difference", "other")
+            },
+        },
+        "conditions": out,
+    }  # fmt: skip
+
+
+@memo
+def curves_draw(data: dict, name: str, alt_text: str) -> str:  # noqa: C901
+    @themed(
+        name=f"grad-focus-{name}-curves",
+        alt_text=alt_text,
+        caption="""
+            **Learning and the edit along training, with the schedules underneath.** One column per condition, its
+            runs drawn together, with a mark at the end of each line for the seed: circle 900, square 901. Top row:
+            expected match on `difference`, as trained (solid) and with $e_1$ removed at every slice (dashed).
+            Second row: the same for the mean over the other six ops. The grey band is the range over eight controls,
+            trained with no mask. Third row: the mask strength at its peak state (solid), and where measured, the mean
+            strength over all states of a labelled context (dots, at the kept checkpoints). Fourth row: the focusing
+            temperature τ, on a log scale. Bottom row: the mute weight on the first and the last block, constant
+            through training.
+        """,
+    )
+    def _plot() -> plt.Figure:  # noqa: C901 — five rows of panels in one pass
+        conds = data["conditions"]
+        fig, axes = plt.subplots(
+            5, len(conds), figsize=(max(2.3 * len(conds), 5.2), 6.2), layout="constrained", sharex=True,
+            sharey="row", squeeze=False, height_ratios=(3, 3, 1.2, 1.2, 1.0),
+        )  # fmt: skip
+        c = data["control"]
+        ink_diff, ink_other = light_dark("#b2182b", "#ff8f8f"), light_dark("#2166ac", "#7fb2f0")
+        neutral, band = light_dark("#555", "#bbb"), light_dark("#ddd", "#444")
+        for j, cond in enumerate(conds):
+            for i, (key, ink) in enumerate((("difference", ink_diff), ("other", ink_other))):
+                ax = axes[i, j]
+                ax.fill_between(c["epoch"], c[key]["lo"], c[key]["hi"], color=band, lw=0, zorder=1)
+                for run in cond["runs"]:
+                    for series, style, label in (("clean", "-", "as trained"), ("edited", "--", "e₁ removed")):
+                        y = run[series][key]
+                        ax.plot(run["epoch"], y, style, lw=0.9, color=ink, zorder=3, label=label)
+                        ax.plot(run["epoch"][-1], y[-1], SEED_MARKS[run["seed"]], ms=3.2, color=ink, zorder=4, clip_on=False)  # fmt: skip
+                ax.set_ylim(0, 0.8)
+                ax.tick_params(labelsize=6)
+                if i == 0:
+                    ax.set_title(cond["name"], fontsize=7)
+                if j == 0:
+                    ax.set_ylabel("difference" if key == "difference" else "other ops, mean", fontsize=7)
+            run = cond["runs"][0]
+            ax = axes[2, j]
+            ax.plot(run["epoch"], run["mask"], "-", lw=1.0, color=neutral, label="mask strength, peak")
+            for r in cond["runs"]:
+                if r["mean_gate"]:
+                    m = r["mean_gate"]
+                    ax.plot(m["epoch"], m["value"], SEED_MARKS[r["seed"]], ms=2.6, color=neutral, mfc="none", label="mask strength, mean over states (by seed)")  # fmt: skip
+            ax.set_ylim(-0.08, 1.08)
+            ax.set_yticks([0, 0.5, 1])
+            ax.tick_params(labelsize=6)
+            if j == 0:
+                ax.set_ylabel("mask", fontsize=7)
+            ax = axes[3, j]
+            ax.set_yscale("log")
+            ax.set_ylim(0.05, 20)
+            if run["tau"]:
+                ax.plot(run["epoch"], run["tau"], "-", lw=1.0, color=neutral, label="τ")
+            else:
+                ax.text(0.5, 0.5, "no focus", transform=ax.transAxes, ha="center", va="center", fontsize=6, color=neutral)  # fmt: skip
+            ax.tick_params(labelsize=6)
+            if j == 0:
+                ax.set_ylabel("τ", fontsize=7)
+            ax = axes[4, j]
+            ax.plot(run["epoch"], run["mute_first"], "--", lw=0.9, color=neutral, label="mute, first block")
+            ax.plot(run["epoch"], run["mute_last"], ":", lw=0.9, color=neutral, label="mute, last block")
+            ax.set_ylim(0, 0.025)
+            ax.set_yticks([0, 0.01, 0.02])
+            ax.tick_params(labelsize=6)
+            ax.set_xlabel("epoch", fontsize=7)
+            if j == 0:
+                ax.set_ylabel("mute", fontsize=7)
+        seen: dict[str, Any] = {}
+        for ax in axes.ravel():
+            for handle, label in zip(*ax.get_legend_handles_labels(), strict=True):
+                seen.setdefault(label, handle)
+        fig.legend(list(seen.values()), list(seen), loc="outside upper center", ncols=4, frameon=False, fontsize=7)
+        return fig
+
+    return _plot()
+
+
 ROLE_INKS = ("#8c6d31", "#7b4173", "#bd9e39", "#b2182b", "#2166ac", "#636363")
 ROLE_MARKS = ("o", "v", "s", "D", "^", "P")
 SLICE_MARKS = ("o", "s", "^")
@@ -362,6 +503,16 @@ _size_sites_alt = (
     " (about 0.05), near zero between them; the other ops stay low. With the size focus every line stays below"
     " about 0.05 at every slice."
 )
+_size_curves_alt = (
+    "A grid of line charts over 400 epochs, two columns: the |α| focus and the gradient focus. In both, difference"
+    " is learned about as fast as the controls, reaching about 0.7, and the other ops reach about 0.55. With the"
+    " |α| focus the edited difference curve stays near zero from epoch 20; with the gradient focus it sits at about"
+    " 0.3 to 0.45, below the trained curve. The mean mask strength over states under the gradient focus is about"
+    " 0.1 at epoch 32 and 0.03 after. Underneath, identical schedules in both: mask strength ramping from 0 to 1 by"
+    " epoch 40,"
+    " τ easing from 1 to 0.1 by epoch 100, and constant mute weights of 0.02 on the first block and 0.005 on the last."
+)
+
 _placement_alt = (
     "Two columns of line charts over epochs 4 to 400 on a log axis. Top row, share of contexts with the whole mask"
     " at each role: in both columns the `=` line is at 1 throughout and every other role near 0. Bottom row, share"
@@ -382,6 +533,10 @@ At the end of training, the `difference` states lie less than a tenth of the way
 
 {sites_draw(sites_data(at_seeds(BASE_RUNS) + GRAD_RUNS), _size_sites_alt, "size")}
 
+The next figure follows the same runs through training, with the schedules underneath. Both conditions share every schedule. Under the gradient focus the edit took a third to a half of `difference` from about epoch 20 on, and no more by the end. The dots show how little mask the focus gave: averaged over the states of a labelled context, about 0.1 at epoch 32 and about 0.03 from epoch 64, since one state of the 69 leads and the others get little.
+
+{curves_draw(curves_data(at_seeds(BASE_RUNS) + GRAD_RUNS), "size", _size_curves_alt)}
+
 The next figure shows where the focus put the whole mask: by role in the top row, where the `=` line is at the top, and by slice in the bottom row, where the two columns part.
 
 {placement_draw(placement_data(), _placement_alt)}
@@ -400,12 +555,26 @@ In this task, the size of the plain task gradient seems to follow how hard each 
 """
 
 _share_sites_alt = (
-    "Line charts by position, one row per slice (4 at the top) and three columns: the slice-by-slice |α| focus, the"
-    " share focus and no focus. In the two focused columns, difference peaks at every answer at about 0.12 to 0.26 and is near zero between them;"
+    "Line charts by position, one row per slice (4 at the top) and four columns: the slice-by-slice |α| focus, the"
+    " share focus, and the flat mask at full strength and at 0.3. In the two focused columns, difference peaks at every answer at about 0.12 to 0.26 and is near zero between them;"
     " the other ops sit lower, at about 0.03 to 0.11 at the answers. Under the share focus the difference peaks are"
     " a little higher at slices 3 and 4, and at slice 1 the other ops peak as high as difference, about 0.11. With no"
     " focus, difference peaks higher (up to about 0.5 at the query answer at slice 2) and also rises between the"
-    " answers, up to about 0.25; at slice 2 the other ops peak at about 0.25 at the answers."
+    " answers, up to about 0.25; at slice 2 the other ops peak at about 0.25 at the answers. The flat mask at 0.3 is"
+    " similar, with difference peaks of 0.2 to 0.55 at slices 2 to 4, a shoulder before each answer at slices 2 and 3,"
+    " and the other ops up to about 0.2 at slice 2."
+)
+
+_share_curves_alt = (
+    "A grid of line charts over 400 epochs, four columns: the slice-by-slice |α| focus, the share focus, the flat"
+    " mask at full strength and the flat mask at 0.3. Difference is learned about as fast as the controls in all but"
+    " the full-strength flat mask, which ends near 0.6; under the edit it falls to near zero in every column. The"
+    " other ops reach about 0.53 except under the full-strength flat mask (0.41 to 0.47); under the edit they stay"
+    " close to the trained curve with the two focuses, and drop away after epoch 200 with both flat masks, to about"
+    " 0.3 in one run of each. Underneath: the peak mask strength ramps to 1 by epoch 40 (to 0.3 for the weaker flat"
+    " mask); under the share focus the mean strength over states peaks near 0.75 at epoch 32 and settles at about"
+    " 0.3. τ eases from 1 to 0.1 for the |α| focus and from 10 to 1 for the share focus; the flat masks have no τ."
+    " The mute weights are constant, 0.02 on the first block and 0.005 on the last, in every column."
 )
 
 _share_alt = (
@@ -433,19 +602,23 @@ This focus scores a state by the direction of its gradient: the size of the comp
 
 It runs in the cheap form, which picks a leader (the state that gets the whole mask) at each slice, inside the one backward pass the update mask already makes. Its base is the update-mask condition with the same slice-by-slice focus on $|\\alpha|$. The runs trained on batches split by label.
 
-{end_table(_table_caption, ((ex.SHARE_BASE, SHARE_BASE_RUNS), (SHARE, SHARE_RUNS), (FLAT, FLAT_RUNS)))}
+{end_table(_table_caption, ((ex.SHARE_BASE, SHARE_BASE_RUNS), (SHARE, SHARE_RUNS), (FLAT, FLAT_RUNS), (FLAT03, FLAT03_RUNS)))}
 
 The edit removed most of `difference`, a little less than with the base focus at the same seeds. In the run with seed 900 it also took 0.03 from another op, past the criterion; the other run took nothing. Both runs learned `difference` and the other ops about as well as the base.
 
-How much does the focus do? To find out, we also trained the base with no focus at all. The mask acted at full strength on every position of a labelled context, at slices 1 to 3. By the end of training the share focus gives each state about 0.3 of the mask on average, so the flat mask acts about three times as strongly in total. These runs don't separate the focus from the amount of masking; a flat mask at about 0.3 would. The update mask, mute, clean table and split batches stayed the same.
+How much does the focus do? To find out, we also trained the base with no focus at all. The mask acted at full strength on every position of a labelled context, at slices 1 to 3. The update mask, mute, clean table and split batches stayed the same. By the end of training the share focus gives each state about 0.3 of the mask on average, so the flat mask acts about three times as strongly in total. So we also ran the flat mask at 0.3 of full strength, which matches the share focus in total but spreads it evenly.
 
-Both unfocused runs learned every op more slowly and ended lower: `difference` near 0.6, where the focused runs reach about 0.7. The $e_1$ edit took nearly all of `difference`. But an edit along any other axis took two-thirds or more of it too, along with much of the other ops. So little removal is left net of the edits along other axes (last row of the table). The spill came out negative, which means the $e_1$ edit cost the other ops less than a typical axis did. The masking scout found the same fragility with its fixed masks over whole contexts (E2 of the masking scout). So the focus does much of the work here.
+Both unfocused runs learned every op more slowly and ended lower: `difference` near 0.6, where the focused runs reach about 0.7. The $e_1$ edit took nearly all of `difference`. But an edit along any other axis took two-thirds or more of it too, along with much of the other ops. So little removal is left net of the edits along other axes (last row of the table). The spill came out negative, which means the $e_1$ edit cost the other ops less than a typical axis did. The masking scout found the same fragility with its fixed masks over whole contexts (E2 of the masking scout). So at full strength the flat mask costs learning and leaves the model fragile.
 
-By position (next figure, right column for no focus), the two focuses leave the states in much the same shape: `difference` lies along $e_1$ at the answers and hardly anywhere else. Without a focus, `difference` also lies along $e_1$ at other positions. And at slice 2, the other ops lie along $e_1$ at the answers about as far as `difference` does at the focused answers.
+At 0.3, both flat runs learned every op as fast as the controls, and the $e_1$ edit took all of `difference`. But the edit along other axes took a third of it in one run and over two-thirds in the other, so net removal was 0.68 and 0.29. The run with seed 900 spilled 0.24. In the next figure, the edited curve for the other ops parts from the trained one after epoch 200 in both runs, and falls furthest at seed 900. With the share focus, the edited curve stays close to the trained one throughout. So with the amount of mask matched, the focus still seems to make the edit more selective, though two runs per condition are few.
+
+{curves_draw(curves_data(at_seeds(SHARE_BASE_RUNS) + SHARE_RUNS + FLAT_RUNS + FLAT03_RUNS), "share", _share_curves_alt)}
+
+By position (the figure after next, two right columns for no focus), the two focuses leave the states in much the same shape: `difference` lies along $e_1$ at the answers and hardly anywhere else. Without a focus, at either strength, `difference` also lies along $e_1$ at other positions, up to about 0.2 at slices 2 and 3. And at slice 2, the other ops lie along $e_1$ at the answers about as far as `difference` does at the focused answers.
 
 The share focus differs from the base focus in two smaller ways. The answers lie a little further along $e_1$ at slices 3 and 4. And at slice 1 the other ops lie as far along $e_1$ as `difference` does, at about a tenth; with the base focus they lie about half as far.
 
-{sites_draw(sites_data(at_seeds(SHARE_BASE_RUNS) + SHARE_RUNS + FLAT_RUNS), _share_sites_alt, "share")}
+{sites_draw(sites_data(at_seeds(SHARE_BASE_RUNS) + SHARE_RUNS + FLAT_RUNS + FLAT03_RUNS), _share_sites_alt, "share")}
 
 The next figure shows which role the leader is at, over training. Early on, the leaders are spread over every role. From epoch 16 or 32 they gather at the answers, both in training and when the focus is measured on the base checkpoints. On the base checkpoints they stay there (slice 3 arrives last); in training they drift partly off the answers after epoch 64, toward the operands and `=`, most at slice 3.
 
@@ -470,6 +643,8 @@ Only the gradient off $e_1$ is masked, and no gradient is scaled up. The extra p
 The share focus scores each state by $|g_1| / \lVert g_{\perp} \rVert$, the size of the gradient along $e_1$ over the size of the rest, in the cheaper form. The log of this score spreads about ten times wider than that of $|\alpha|$, so $\tau$ eases from 10 to 1 by epoch 100. On the base checkpoints, $\tau = 1$ gives each slice about the share of mask that the $|\alpha|$ focus gives at 0.1. The mask and mute weights are those of the base, `upd-each-mute-r2`.
 
 We also measured a focus on $|g_1|$ alone on the base checkpoints. Like the size, it led at the `=` states, so we did not train it.
+
+The weights are the same in every condition unless stated. The mask strength at the leading state ramps in from near zero to 1 over the first 40 epochs and stays at 1 to the end; the focus gives the other states less. The weaker flat mask ramps to 0.3 instead. The mute weights hold for the whole run: 0.02, 0.015, 0.01 and 0.005 on blocks 1 to 4. The figures of training show these schedules under the curves.
 
 Everything else, seeds included, is the base condition of each focus. Both conditions kept checkpoints along training, so the gradient focus could also be measured on the base runs without training.
 
