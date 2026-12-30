@@ -180,13 +180,10 @@ def where_draw() -> str:
     @themed(
         name="writer-mask-where",
         alt_text="""
-            A row of boxes, left to right: the state entering the block, the attention with its readers, the
-            attention output projection, a normalize-and-step box, the state between the sublayers, the MLP with its
-            reader, the MLP output projection, a second normalize-and-step box, and the block output. The state
-            entering each step box also feeds it from above. Marks under the arrows show where each form masks the
-            gradient: the one-pass writer mask at each projection output, the form after the step at the state after
-            each step, and the writer mask of E1 and the block-local mask at the block output only. The reader mask
-            marks the two reader boxes.
+            One block drawn left to right, attention then MLP, each followed by a normalize-and-step box. The
+            one-pass form masks each writer right at its output, before the step; the form after the step masks
+            after each step; the E1 writer mask and the block-local mask mask only at the block output, after both
+            sublayers.
         """,
         caption="""
             **Where each form masks the gradient, in one block.** Writers in red, readers in blue. Each step box
@@ -276,7 +273,7 @@ Block-local backprop mask
 
 ### The conditions
 
-The forms differ in which weights they mask and where along the block they take the gradient to mask.
+The forms differ in which weights they mask and where along the block they take the gradient to mask. The diagram shows the second difference: the gradient flows back from right to left, so the further left a mark sits, the more of the block the gradient has passed back through before it is masked. The table lists every condition, with the section that reports it.
 
 {where_draw()}
 
@@ -290,11 +287,15 @@ The forms differ in which weights they mask and where along the block they take 
 | one-pass, ¾ and ½ weights | writers | projection output | once | ¾ or ½ | 900, 901 (½ to 903) | E2 |
 | + readers at ⅒, ¼ and 1 | writers and readers | projection output | once | full | 900, 901 | E3 |
 
+/// caption
+**The conditions.** One row per condition or group of conditions: which weights take the masked gradient, where it is masked, how many times each block runs in the forward pass, the pull mask strength and mute weight as a share of the update-mask values, and the seeds. The diagram above draws the "gradient masked at" column.
+///
+
 Writer mask
 :   The block-local mask, reaching only the output projections of each block: the attention output and the MLP down-projection. Every other parameter of the block, the readers included, learns from the plain gradient. As with the block-local mask, each block runs twice in the forward pass; the first copy passes gradient only to the output projections, and the second to everything else. The mask acts at the block output, so the masked gradient passes back through the last step of the block before it reaches the MLP writer, and through the MLP as well before it reaches the attention writer.
 
 Split by label
-:   Within each step, the labelled contexts move to a microbatch of their own, as in the [method-cost experiment](https://github.com/z0u/sca2/pull/427), so the focus runs on them alone. The gradients of the two microbatches add up to one update. Every form below runs this way.[^cost]
+:   Within each step, the labelled contexts move to a microbatch of their own, as in the [method-cost experiment](https://github.com/z0u/sca2/pull/427), so the focus runs on them alone. The gradients of the two microbatches add up to one update. The one-pass forms below run this way; the writer mask of E1 and the comparison runs do not.[^cost]
 
 One-pass writer mask
 :   Each block runs once, and a custom backward rule masks each output projection at its own output, position by position. The weight takes the masked gradient, and the input of the projection takes the plain one, so the backward pass costs what a plain one does. In the forward pass, this output comes before nGPT[^ngpt] normalizes it and steps the state toward it. So in the backward pass the gradient is masked after it has passed back through that step, where the writer mask of E1 masks it before. The mute holds back the part that would grow the projection output along $e_1$.
@@ -307,7 +308,7 @@ Reader mask
 
 [^cost]: The focus still needs the states before any mask, which the split by label keeps to the labelled contexts, a few percent of the tokens.
 
-[^ngpt]: nGPT is the transformer variant we train: each block keeps the stream on the unit sphere, normalizing each sublayer output and stepping the state a learned fraction $\alpha$ of the way toward it.
+[^ngpt]: nGPT is the transformer variant we train: each block keeps the stream on the unit sphere, normalizing each sublayer output and stepping the state a learned fraction of the way toward it.
 
 ## The measurements
 
