@@ -15,6 +15,18 @@ We chose where the update mask acts from the task gradient at each state, rather
 
 The best mask so far, from the [update-mask experiment](/docs/m2/update-mask/report.py), picks where to act on a labelled `difference` context by how far each state already lies along $e_1$. The task gradient needs no existing lean to start from, and we hoped it would find the states the answer depends on.
 
+Focus
+:   The rule that sets how strongly the mask acts at each state of a labelled context. The state with the highest score, the leader, gets the whole mask, and the others get a share that shrinks with their score.
+
+Size focus
+:   A focus that scores each state by the size of the task gradient arriving at it, with the leader taken over every position and slice of the context (E1).
+
+Share focus
+:   A focus that scores each state by the size of the task gradient along $e_1$ over the size of the rest, with a leader at each slice (E2).
+
+Flat mask
+:   The mask with no focus: the same strength at every position and slice of a labelled context.
+
 Under the size focus, the mask went to an `=` state at every checkpoint in both runs. That state was mostly at slice 1, and most often in the first example. The edit removed a fifth to a third of `difference`, where the base removes most of it. Spill stayed near zero, and the model learned about as well as with the base focus. With two runs we can't tell whether the position, the slice, or masking only one state per context accounts for the low removal.
 
 Under the share focus, the edit removed 0.69 and 0.81 of `difference`, against 0.82 and 0.88 for its base at the same seeds. One of the two runs spilled past the D2.2 criterion. We also tried the same mask with no focus at all. Then an edit along any axis removed two-thirds or more of `difference`, not far short of the $e_1$ edit, so the focus does much of the work. The share focus also starts without a lean, so more seeds may be worth running.
@@ -358,7 +370,7 @@ _placement_alt = (
 )
 
 f"""
-## The size of the gradient
+## The size of the gradient (E1)
 
 {end_table(_table_caption, ((ex.BASE, BASE_RUNS), (GRAD, GRAD_RUNS)))}
 
@@ -415,7 +427,7 @@ _share_caption = """
 """
 
 f"""
-## The share along $e_1$
+## The share along $e_1$ (E2)
 
 This focus scores a state by the direction of its gradient: the size of the component along $e_1$, divided by the size of the rest. A state scores high where the task would push it along $e_1$ more than off it, however hard it is to predict.
 
@@ -425,7 +437,7 @@ It runs in the cheap form, which picks a leader (the state that gets the whole m
 
 The edit removed most of `difference`, a little less than with the base focus at the same seeds. In the run with seed 900 it also took 0.03 from another op, past the criterion; the other run took nothing. Both runs learned `difference` and the other ops about as well as the base.
 
-How much does the focus do? To find out, we also trained the base with no focus at all. The mask acted at full strength on every position of a labelled context, at slices 1 to 3. The update mask, mute, clean table and split batches stayed the same.
+How much does the focus do? To find out, we also trained the base with no focus at all. The mask acted at full strength on every position of a labelled context, at slices 1 to 3. By the end of training the share focus gives each state about 0.3 of the mask on average, so the flat mask acts about three times as strongly in total. These runs don't separate the focus from the amount of masking; a flat mask at about 0.3 would. The update mask, mute, clean table and split batches stayed the same.
 
 Both unfocused runs learned every op more slowly and ended lower: `difference` near 0.6, where the focused runs reach about 0.7. The $e_1$ edit took nearly all of `difference`. But an edit along any other axis took two-thirds or more of it too, along with much of the other ops. So little removal is left net of the edits along other axes (last row of the table). The spill came out negative, which means the $e_1$ edit cost the other ops less than a typical axis did. The masking scout found the same fragility with its fixed masks over whole contexts (E2 of the masking scout). So the focus does much of the work here.
 
