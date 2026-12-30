@@ -7,7 +7,7 @@ within each labelled context and pulled slice, the state with the largest gradie
 else is the base condition's, so the stored `upd-mute-r2` runs at the same seeds are the comparison.
 
     MINI_PROFILE=dev bin/mini run docs/m2/grad-focus/experiment.py --app modal   # STAGE = "smoke"
-    bin/mini run docs/m2/grad-focus/experiment.py --app modal --keep-stale-done  # STAGE = "step1", ...
+    bin/mini run docs/m2/grad-focus/experiment.py --app modal --keep-stale-done  # STAGE = "smoke", ...
     bin/mini status grad-focus
 """
 
@@ -49,16 +49,34 @@ EPOCHS = ms.EPOCHS
 SEEDS = um.SEEDS
 BASE = "upd-mute-r2"
 """The update-mask experiment's condition whose focus is swapped, and whose runs are the comparison."""
+SHARE_BASE = "upd-each-mute-r2"
+"""The same with the focus slice by slice: the comparison for the share focus, which is normalized slice by slice."""
 
 CONDITIONS: dict[str, dict[str, Any]] = {
     # The base with the gradient focus in place of the |α| focus: same τ schedule (1 → 0.1 by epoch 100), the leader
     # over slices as in the base (a plain backward pass first, for the gradients).
     "grad-mute-r2": um.CONDITIONS[BASE] | {"selects": False, "grad_focus": "slices"},
+    # The share of the gradient along e₁ (|g₁| / ‖g_⊥‖) in place of its size, normalized slice by slice inside the
+    # one backward pass of the update mask (no extra pass), on batches split by label. The base is the slice-by-slice
+    # |α| focus with the matched mute. τ is the base schedule ×10 (10 → 1 by epoch 100): the log of the share
+    # spreads about ten times wider than |α|, and on the base checkpoints τ = 1 gives about the |α| focus's share of
+    # mask at τ = 0.1.
+    "share-each-mute-r2": um.CONDITIONS[SHARE_BASE]
+    | {
+        "selects": False,
+        "grad_focus": True,
+        "grad_share": True,
+        "tau": 1.0,
+        "slice_tau": 1.0,
+        "tau_start": 10.0,
+        "split_rows": 24,
+    },
 }
+BASE_OF = {"grad-mute-r2": BASE, "share-each-mute-r2": SHARE_BASE}
 
 STEPS: dict[str, tuple[tuple[str, int], ...]] = {
     "step1": tuple(("grad-mute-r2", s) for s in SEEDS[:2]),
-    "step2": tuple(("grad-mute-r2", s) for s in SEEDS[2:]),
+    "share1": tuple(("share-each-mute-r2", s) for s in SEEDS[:2]),
 }
 
 PREFIX = "reports/m2/grad-focus"
@@ -81,19 +99,27 @@ def rows_of(meta, runs: tuple[tuple[str, int], ...], epochs: int) -> list[dict]:
     return [base[s] | {"kind": c, "condition": CONDITIONS[c], "label": label_of(c, s, epochs)} for c, s in runs]
 
 
-def _gradient_selection(model, tokens: np.ndarray, slices: tuple[int, ...], tau: float) -> dict:
+def _gradient_selection(model, tokens: np.ndarray, condition: dict, tau: float) -> dict:
     """Per pulled slice and position, over *tokens* (one `difference` context per row, one line each): the mean size
-    of the task gradient at the state, the mean mask strength the gradient focus over slices gives it at *tau*, and
-    how often it has the whole mask. The gradient and the gate come from the functions the training step uses.
+    of the task gradient at the state, the mean mask strength the gradient focus of *condition* gives it at *tau*,
+    and how often it has the whole mask. The gradient and the gate come from the functions the training step uses.
     """
     import jax.numpy as jnp
     from sca.routing import gradient_gate, state_gradients
 
+    slices = tuple(condition["slices"])
     idx = jnp.asarray(tokens)
     y = jnp.concatenate([idx[:, 1:], jnp.zeros((len(idx), 1), idx.dtype)], axis=1)
     B, T = idx.shape
     g = state_gradients(model, idx, y)[jnp.asarray(slices)]  # (S, B, T, C)
-    gate = np.asarray(gradient_gate(g, jnp.ones(g.shape[:-1]), jnp.ones((B, T, 1)), jnp.asarray(tau)))
+    on_axes = jnp.zeros(g.shape[-1]).at[0].set(1.0) if condition.get("grad_share") else None
+    # The last position has no target here (in training it predicts the next line), so no gradient of its own.
+    member, t = jnp.ones((B, T, 1)).at[:, -1].set(0.0), jnp.asarray(tau)
+    if condition.get("grad_focus") == "slices":
+        gate = np.asarray(gradient_gate(g, jnp.ones(g.shape[:-1]), member, t, on_axes))
+    else:  # each slice on its own
+        gate = np.concatenate([np.asarray(gradient_gate(g[i : i + 1], jnp.ones((1, B, T)), member, t, on_axes))
+                               for i in range(len(slices))])  # fmt: skip
     size = np.asarray(jnp.linalg.norm(g, axis=-1)) * B  # per context, not averaged over the batch
     return {
         "slices": list(slices),
@@ -119,15 +145,14 @@ def selection_one(checkpoint, holdout, label: str, condition: dict, kept=None, k
     model, *_ = ex2216._load_run(checkpoint, workdir)
     ho = ex2216.load_holdout(get(holdout, workdir / "holdout.npz"), ms.K)
     tokens = ho.tokens[ho.op_ids == OP_NAMES.index(ANCHORED_OP)][:N_SELECTION]
-    slices = tuple(condition["slices"])
-    out = {"label": label} | _gradient_selection(model, tokens, slices, ms._focus_taus(condition, EPOCHS)[0])
+    out = {"label": label} | _gradient_selection(model, tokens, condition, ms._focus_taus(condition, EPOCHS)[0])
     if kept is not None:
         get(kept, workdir / "along")
         out["along"] = {}
         for epoch in kept_epochs:
             earlier, *_ = load_checkpoint(kept_checkpoint_dir(workdir, epoch))
             tau = ms._focus_taus(condition, epoch)[0]
-            out["along"][str(epoch)] = {"tau": tau} | _gradient_selection(earlier, tokens, slices, tau)
+            out["along"][str(epoch)] = {"tau": tau} | _gradient_selection(earlier, tokens, condition, tau)
     return out
 
 
@@ -162,12 +187,13 @@ def publish(rows, draws, trained, scored, axes, selection) -> dict:
     return {"labels": list(runs)}
 
 
-def publish_base_selection(selection: list[dict]) -> dict:
+def publish_base_selection(selection: list[dict], conditions: list[str]) -> dict:
+    """The base measurements under `SELECTION_BASE_REF`, keyed `condition:label` by the focus measured."""
     import json
 
     from mini.store import put, set_ref
 
-    sel = {"runs": {m["label"]: {k: v for k, v in m.items() if k != "label"} for m in selection}}
+    sel = {"runs": {f"{c}:{m['label']}": {k: v for k, v in m.items() if k != "label"} for m, c in zip(selection, conditions, strict=True)}}  # fmt: skip
     set_ref(SELECTION_BASE_REF, put(json.dumps(sel).encode(), name=f"{NAME}-selection-base.json"))
     return {"labels": list(sel["runs"])}
 
@@ -181,19 +207,24 @@ def base_selection_one(label: str, holdout, condition: dict) -> dict:
     return selection_one(checkpoint, holdout, label, condition, kept, ms.KEEP_EPOCHS)
 
 
-def base_selection(ctx: Ctx, holdout) -> dict:
-    """Where the gradient focus would have put the mask on the base runs (no training)."""
-    labels = [um.label_of(BASE, s) for s in SEEDS]
-    cond = CONDITIONS["grad-mute-r2"]
-    sel = ctx.map(base_selection_one, labels, [holdout] * len(labels), [cond] * len(labels), role="measure")
-    return ctx.run(publish_base_selection, sel, role="prep")
+def base_selection(ctx: Ctx, holdout, conditions: list[str]) -> dict:
+    """Where each gradient focus of *conditions* would have put the mask on its base runs (no training)."""
+    pairs = [(c, um.label_of(BASE_OF[c], s)) for c in conditions for s in SEEDS]
+    sel = ctx.map(
+        base_selection_one,
+        [lab for _, lab in pairs],
+        [holdout] * len(pairs),
+        [CONDITIONS[c] for c, _ in pairs],
+        role="measure",
+    )
+    return ctx.run(publish_base_selection, sel, [c for c, _ in pairs], role="prep")
 
 
 def run(ctx: Ctx, runs: tuple[tuple[str, int], ...], epochs: int = EPOCHS, publishes: bool = True) -> dict:
     """Draw each run's labels, train it to *epochs*, score it, and publish every run so far."""
     resolved = ctx.run(ex2222.resolve_reused, [], role="prep")
     if publishes:
-        base_selection(ctx, resolved["holdout"])
+        base_selection(ctx, resolved["holdout"], list(dict.fromkeys(c for c, _ in runs)))
     rows = rows_of(resolved["meta"], runs, epochs)
     n = len(rows)
     draw_keys = sorted({(r["model_seed"], r["condition"]["rate"]) for r in rows})
@@ -259,7 +290,7 @@ def run(ctx: Ctx, runs: tuple[tuple[str, int], ...], epochs: int = EPOCHS, publi
 
 def smoke(ctx: Ctx) -> dict:
     """The gradient focus at one seed for eight epochs, scored but not published."""
-    return run(ctx, (("grad-mute-r2", SEEDS[0]),), epochs=8, publishes=False)
+    return run(ctx, (("share-each-mute-r2", SEEDS[0]),), epochs=8, publishes=False)
 
 
 def upto(step: str) -> tuple[tuple[str, int], ...]:
@@ -267,7 +298,7 @@ def upto(step: str) -> tuple[tuple[str, int], ...]:
     return tuple(r for name in names[: names.index(step) + 1] for r in STEPS[name])
 
 
-STAGE = "step1"
+STAGE = "smoke"
 """Which entry `main` runs: `smoke`, or a step of `STEPS`."""
 
 

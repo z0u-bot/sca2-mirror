@@ -802,9 +802,9 @@ D2.3 starts from the low runs of D2.2: under a fixed label draw, a few runs in e
 
     <!-- mini:figures ./m2/mask-push/report.py -->
 
-- [Update masks: the focused mask on each block's own update](./m2/update-mask/report.py)
+- [Block-local masks: the focused mask on each block's own weights](./m2/update-mask/report.py)
 
-    The best focused mask of the masking scout, moved off the backprop and onto each block's own update. It placed the op on e₁ at the answers and the edit removed about as much as on the backprop. A directional mute weighted block by block to match the flat faint mute on the backprop kept spill about as low; with the weights reversed, spill came back.
+    The best focused mask of the masking scout, made block-local: the mask at a slice reaches only the weights of the block that writes it, where the stream-wide mask of the scout reaches every block before it. It placed the op on e₁ at the answers and the edit removed about as much as with the stream-wide mask. A directional mute weighted block by block to match the flat faint stream-wide mute kept spill about as low; with the weights reversed, spill came back.
 
     <span class="tags">`exploratory` `in-context` `labels`</span>
 
@@ -833,5 +833,13 @@ D2.3 starts from the low runs of D2.2: under a fixed label draw, a few runs in e
     <span class="tags">`in-context` `anchoring` `reanalysis` `schedules`</span>
 
     <!-- mini:figures ./m2/anti-balance/report.py -->
+
+- [The compute cost of each way of localizing](./m2/method-cost/report.py)
+
+    A count and timing of the training step under each method tried in D2.3, on mixed batches and on batches split by label. The loss terms and the unfocused backprop mask cost what a plain step costs; the focused backprop mask adds a forward pass, and the update mute, SGTM and the reader-mask hybrid run the backward pass twice. Split by label, all but the block-local backprop mask fall back to the plain cost, with no padding on our corpus.
+
+    <span class="tags">`exploratory` `in-context` `compute`</span>
+
+    <!-- mini:figures ./m2/method-cost/report.py -->
 
 </details>

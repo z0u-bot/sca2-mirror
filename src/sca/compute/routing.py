@@ -39,12 +39,39 @@ from sca.compute.training import (
 from sca.config import TrainingConfig
 from sca.data.batches import batches_per_epoch, sample_batches, split_data
 from sca.model import LanguageModel, build_model
-from sca.routing import RouteSpec, SetAside, make_routed_train_step, make_sgtm_train_step, sample_routed_batches
+from sca.routing import (
+    RouteSpec,
+    SetAside,
+    make_routed_train_step,
+    make_sgtm_train_step,
+    make_split_routed_step,
+    sample_routed_batches,
+    pack_lines,
+    split_by_label,
+)
 from sca.training.loop import eval_step
 from sca.training.metrics import TrainingMetrics
 from sca.training.optimizer import configure_optimizer
 from sca.training.scheduler import configure_schedule
 from mini.progress import emit_metrics, emit_progress, expect_metrics
+
+
+def _split_batches(batches, rows: int, slot: int, n_lines: int, counts: dict[str, int], carry: dict):
+    """*batches* with their labelled lines taken out into a microbatch of *rows* lines (`split_by_label`,
+    `pack_lines`). Lines that do not fit wait for the next batch, ahead of its own, in *carry* (kept across
+    epochs); *counts* gathers the labelled lines, those that waited, and the most left waiting after a batch.
+    """
+    for batch in batches:
+        waiting = carry.get("lines")
+        rest, lines = split_by_label(batch, slot)
+        counts["lines"] += len(lines[0])
+        if waiting is not None:
+            lines = tuple(np.concatenate([w, a]) for w, a in zip(waiting, lines, strict=True))
+        packed, left = pack_lines(lines, rows, n_lines)
+        counts["waited"] += left
+        counts["most_waiting"] = max(counts["most_waiting"], left)
+        carry["lines"] = tuple(a[rows:] for a in lines) if left else None
+        yield (*rest, *packed)
 
 
 def route_strength(anchor: AnchorSpec | None, epoch: float) -> float:
@@ -97,6 +124,9 @@ def train_routed(  # noqa: C901 — `train_anchored`'s loop, with its options
     keep_epochs: tuple[int, ...] = (),
     resume_from: Path | None = None,
     focus_delay: float = 0.0,
+    route_scale: float = 1.0,
+    split_rows: int = 0,
+    split_slot: int | None = None,
 ) -> tuple[LanguageModel, list[TrainingMetrics], dict[str, np.ndarray]]:
     """Train with GR on e₁ (*method* a `RouteSpec`) or SGTM (a `SetAside`), recording the anchored loop's trajectory.
 
@@ -104,6 +134,16 @@ def train_routed(  # noqa: C901 — `train_anchored`'s loop, with its options
     temperatures feed the trajectory's softmin profile as in the anchored loop), and *anti* times *push_scale*
     schedules the push (`push_vector`) on `method.push_slices`. For SGTM both are ignored; *retain* is the fixed
     draw of retain labels, one boolean per context (`sca.routing.retain_draw`), or `None` for none.
+
+    *route_scale* scales the pull mask strength for the whole run: at 0.5 the mask at its peak takes away half of the
+    gradient it would take away at full strength.
+
+    *split_rows*, when set, splits every batch by label (`sca.routing.split_by_label`): its labelled lines move to
+    a microbatch of this many rows, one line per row of *split_slot* tokens (by default *min_line_tokens*, which
+    must hold the longest line), and one optimizer update takes the gradients of both (`make_split_routed_step`).
+    Lines that do not fit wait for the next step. The trajectory counts, per epoch, the labelled lines
+    (`split_lines`), those that waited (`split_waited`), and the most left waiting after a step
+    (`split_most_waiting`).
 
     *push_const* holds the push at one value on every push slice for the whole run, in place of the anti schedule (a
     fixed mask, as the gradient routing paper used), or at one value per push slice when it is a tuple.
@@ -139,7 +179,13 @@ def train_routed(  # noqa: C901 — `train_anchored`'s loop, with its options
     opt_state = optimizer.init(eqx.filter(model, eqx.is_inexact_array))
     n_lines = config.model.block_size // min_line_tokens + 2
     n_slices = config.model.n_layer + 1
-    if isinstance(method, RouteSpec):
+    if split_rows and (not isinstance(method, RouteSpec) or pull is not None):
+        raise ValueError("only the masks of GR on e₁ are split by label")
+    if isinstance(method, RouteSpec) and split_rows:
+        inner = make_split_routed_step(optimizer, method, n_lines)
+        push_slices = method.push_slices
+        axes = method.axes
+    elif isinstance(method, RouteSpec):
         inner = make_routed_train_step(optimizer, method, n_lines, pull)
         push_slices = method.push_slices
         axes = method.axes
@@ -184,6 +230,10 @@ def train_routed(  # noqa: C901 — `train_anchored`'s loop, with its options
     all_metrics: list[TrainingMetrics] = []
     keys = ("step", "epoch", "lr", "weight", "anti_weight", "m_op1", "m_span", "alpha_op1")
     traj: dict[str, list] = {k: [] for k in (*keys, "val_loss", "anchor", "anti", "pi", "alpha_roles", "m_line")}
+    split_keys = ("lines", "waited", "most_waiting")
+    carry: dict = {}  # labelled lines waiting for room in the next step, across epochs (not kept on a resume)
+    if split_rows:
+        traj |= {f"split_{k}": [] for k in split_keys}
     step = 0
     taus_of = anchor.taus if anchor is not None else (lambda _e: (np.inf, np.nan))
 
@@ -249,12 +299,15 @@ def train_routed(  # noqa: C901 — `train_anchored`'s loop, with its options
             roles=roles,
             role_period=role_period,
         )
+        if split_rows:
+            counts = dict.fromkeys(split_keys, 0)
+            batches = _split_batches(batches, split_rows, split_slot or min_line_tokens, n_lines, counts, carry)
         sizes = _dispatch_sizes(step, epoch_length, traj_stride)
         drawn = _Prefetch(batches, sizes)
         for n in sizes:
             stacked = drawn.get()
             ats = [epoch + (len(train_losses) + i) / epoch_length for i in range(n)]
-            routes = [route_strength(anchor, at) for at in ats]
+            routes = [route_scale * route_strength(anchor, at) for at in ats]
             pushes = [push_at(at) for at in ats]
             pad = SCAN_STEPS - n
             model, opt_state, outs = train_steps(
@@ -277,6 +330,9 @@ def train_routed(  # noqa: C901 — `train_anchored`'s loop, with its options
                 record(step, routes[-1], pushes[-1], pull_view[-1], anti_view[-1])
         drawn.join()
         assert next(batches, None) is None
+        if split_rows:
+            for k in split_keys:
+                traj[f"split_{k}"].append(counts[k])
 
         val_losses = [
             float(eval_step(model, x, y))
@@ -314,7 +370,7 @@ def train_routed(  # noqa: C901 — `train_anchored`'s loop, with its options
         )
     record(
         step,
-        route_strength(anchor, end),
+        route_scale * route_strength(anchor, end),
         push_at(end),
         float(np.mean(pull_views)),
         float(np.mean(anti_views)),

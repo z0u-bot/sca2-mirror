@@ -77,14 +77,26 @@ mute_outward.defvjp(_mute_outward_fwd, _mute_outward_bwd)
 
 
 def gradient_gate(
-    g: Float[Array, "S B T C"], r: Float[Array, "S B T"], member: Float[Array, "B T N"], tau: Float[Array, ""]
+    g: Float[Array, "S B T C"],
+    r: Float[Array, "S B T"],
+    member: Float[Array, "B T N"],
+    tau: Float[Array, ""],
+    on_axes: Float[Array, " C"] | None = None,
 ) -> Float[Array, "S B T"]:
     """The mask strength at each slice and position under a gradient focus (`RouteSpec.focus_gradient`): *r* scaled
-    by `(s / s_lead)^(1/τ)`, where *s* is the size of the gradient *g* arriving at the state and *s_lead* the largest
-    size in the same labelled line (*member*) over every slice given. The state with the largest gradient in its line
+    by `(s / s_lead)^(1/τ)`, where *s* is the score of the gradient *g* arriving at the state and *s_lead* the largest
+    score in the same labelled line (*member*) over every slice given. The state with the largest score in its line
     has the whole strength. Positions outside every line get 0.
+
+    The score is the size of the whole gradient; with *on_axes* given, it is the share along the axes, the size of
+    the axis components over the size of the rest (`RouteSpec.focus_gradient_share`).
     """
-    log_s = jnp.log(jnp.linalg.norm(g, axis=-1) + 1e-30)  # (S, B, T)
+    if on_axes is None:
+        log_s = jnp.log(jnp.linalg.norm(g, axis=-1) + 1e-30)  # (S, B, T)
+    else:
+        along = jnp.linalg.norm(g * on_axes, axis=-1)
+        rest = jnp.linalg.norm(g * (1.0 - on_axes), axis=-1)
+        log_s = jnp.log(along + 1e-30) - jnp.log(rest + 1e-30)
     lead = jnp.where(member[None] > 0, log_s[..., None], -jnp.inf).max(axis=(0, 2))  # (B, N)
     lead_here = jnp.where(member > 0, lead[:, None, :], 0.0).sum(axis=-1)  # (B, T)
     inside = member.sum(axis=-1) > 0
@@ -113,23 +125,27 @@ def route_by_gradient(
     member: Float[Array, "B T N"],
     tau: Float[Array, ""],
     on_axes: Float[Array, " C"],
+    share: Float[Array, ""],
 ) -> Float[Array, "B T C"]:
     """*x* unchanged in the forward pass; in the backward pass, the gradient off the axes is multiplied by
     `1 − gradient_gate(g, r, member, tau)`, set from the gradient *g* that arrives here, and the axis components
-    pass whole. The gate never exceeds *r* ≤ 1, so no component is scaled up.
+    pass whole. The gate never exceeds *r* ≤ 1, so no component is scaled up. With *share* nonzero, the gate scores
+    the share of the gradient along the axes in place of its size.
     """
     return x
 
 
-def _route_by_gradient_fwd(x, r, member, tau, on_axes):
-    return x, (r, member, tau, on_axes)
+def _route_by_gradient_fwd(x, r, member, tau, on_axes, share):
+    return x, (r, member, tau, on_axes, share)
 
 
 def _route_by_gradient_bwd(res, g):
-    r, member, tau, on_axes = res
-    gate = gradient_gate(g[None], r[None], member, tau)[0]
+    r, member, tau, on_axes, share = res
+    by_size = gradient_gate(g[None], r[None], member, tau)[0]
+    by_share = gradient_gate(g[None], r[None], member, tau, on_axes)[0]
+    gate = jnp.where(share > 0, by_share, by_size)
     keep = 1.0 - gate[..., None] * (1.0 - on_axes)
-    zero = jax.tree.map(jnp.zeros_like, (r, member, tau, on_axes))
+    zero = jax.tree.map(jnp.zeros_like, (r, member, tau, on_axes, share))
     return (g * keep, *zero)
 
 
@@ -153,7 +169,7 @@ def stream_and_logits_routed(
     Under *block_local* the masks at slice *i + 1* reach only the parameters of block *i*, the block that writes
     that slice, and the gradient passed back to the block's input is plain (`RouteSpec.block_local`).
 
-    *by_gradient*, when given, is `(r, member, tau, on_axes, pulled)` for a gradient focus
+    *by_gradient*, when given, is `(r, member, tau, on_axes, pulled, share)` for a gradient focus
     (`RouteSpec.focus_gradient`): at each slice in *pulled*, `route_by_gradient` with strengths `r[i]`, inside
     *masks* (so it sees the gradient before the masks act, and after any mute).
     """
@@ -161,8 +177,8 @@ def stream_and_logits_routed(
     def route(h, i):
         h = route_gradient(h, masks[i])
         if by_gradient is not None and i in by_gradient[4]:
-            r, member, tau, on_axes, _ = by_gradient
-            h = route_by_gradient(h, r[i], member, tau, on_axes)
+            r, member, tau, on_axes, _, share = by_gradient
+            h = route_by_gradient(h, r[i], member, tau, on_axes, share)
         return h if outward is None else mute_outward(h, outward[i])
 
     x = route(model.embed(idx), 0)
@@ -186,6 +202,109 @@ def stream_and_logits_routed(
 def _stop_params(module: PyTree) -> PyTree:
     """*module* with no gradient reaching its arrays."""
     return jax.tree.map(lambda a: jax.lax.stop_gradient(a) if eqx.is_inexact_array(a) else a, module)
+
+
+@jax.custom_vjp
+def masked_matmul(
+    w: Float[Array, "out in"],
+    h: Float[Array, "... in"],
+    out_keep: Float[Array, "..."],
+    in_keep: Float[Array, "..."],
+    outward: Float[Array, "..."],
+) -> Float[Array, "... out"]:
+    """`h @ w.T`, with the gradient of *w* masked position by position and that of *h* plain.
+
+    In the backward pass the cotangent `g` of the output reaches *h* whole. For *w* it is first scaled by
+    *out_keep*, then its components that would grow the size of the output (`g · y < 0`) by *outward*, and it meets
+    `h · in_keep` in place of *h*. Each keep broadcasts against the output (*out_keep*, *outward*) or the input
+    (*in_keep*); a scalar 1 leaves that part plain. It costs what the plain product costs.
+    """
+    return h @ w.T
+
+
+def _masked_matmul_fwd(w, h, out_keep, in_keep, outward):
+    y = h @ w.T
+    return y, (w, h, y, out_keep, in_keep, outward)
+
+
+def _masked_matmul_bwd(res, g):
+    w, h, y, out_keep, in_keep, outward = res
+    gw = g * out_keep
+    gw = jnp.where(gw * y < 0, gw * outward, gw)
+    dw = jnp.einsum("...o,...i->oi", gw, h * in_keep)
+    return dw, g @ w, jnp.zeros_like(out_keep), jnp.zeros_like(in_keep), jnp.zeros_like(outward)
+
+
+masked_matmul.defvjp(_masked_matmul_fwd, _masked_matmul_bwd)
+
+
+class _MaskedLinear(eqx.Module):
+    """A bias-free `Linear` whose weight gradient is masked (`masked_matmul`)."""
+
+    weight: Float[Array, "out in"]
+    out_keep: Array
+    in_keep: Array
+    outward: Array
+
+    def __call__(self, x):
+        return masked_matmul(self.weight, x, self.out_keep, self.in_keep, self.outward)
+
+
+def _masked(linear, out_keep=None, in_keep=None, outward=None) -> _MaskedLinear:
+    if linear.bias is not None:
+        raise ValueError("weight masks need bias-free projections")
+    one = jnp.ones(())
+    return _MaskedLinear(
+        linear.weight,
+        one if out_keep is None else out_keep,
+        one if in_keep is None else in_keep,
+        one if outward is None else outward,
+    )
+
+
+def stream_and_logits_weight_masked(
+    model: NGPT,
+    idx: Int[Array, "B T"],
+    writer_keep: Float[Array, "L1 B T C"] | None,
+    writer_outward: Float[Array, "L1 B T C"] | None,
+    reader_labelled: Float[Array, "B T"] | None,
+    reader_blocks: tuple[int, ...] = (),
+    axes: tuple[int, ...] = ANCHOR_AXES,
+) -> tuple[Float[Array, "L1 B T C"], Float[Array, "B T V"]]:
+    """`NGPT.stream_and_logits` with masks on weight gradients alone (`RouteSpec.writer_update`,
+    `RouteSpec.reader_update`). The forward pass is the model's own, and the gradient through the stream is plain.
+
+    The output projections of block *i* take *writer_keep* and *writer_outward* at slice *i + 1*. The readers of
+    each block in *reader_blocks* (query, key and value; MLP up-projection) take their weight gradient from only
+    the *axes* components of their input, in proportion to *reader_labelled* at each position.
+    """
+    x = model.embed(idx)
+    states = [x]
+    enc = model.transformer.rotary_enc
+    allowed = model.attention_mask(idx)
+    run_block = eqx.filter_checkpoint(lambda block, h: block(h, enc, allowed))
+    reader_keep_ = None
+    if reader_labelled is not None:
+        cols = jnp.zeros(x.shape[-1]).at[jnp.asarray(axes)].set(1.0)
+        reader_keep_ = 1.0 - reader_labelled[..., None] * (1.0 - cols)  # (B, T, C)
+    for i, block in enumerate(model.transformer.blocks):
+        if writer_keep is not None:
+            ok = writer_keep[i + 1]
+            ow = None if writer_outward is None else writer_outward[i + 1]
+            block = eqx.tree_at(
+                lambda b: (b.attn.proj, b.mlp.proj),
+                block,
+                (_masked(block.attn.proj, ok, None, ow), _masked(block.mlp.proj, ok, None, ow)),
+            )
+        if reader_keep_ is not None and i in reader_blocks:
+            block = eqx.tree_at(
+                lambda b: (b.attn.qkv, b.mlp.fc),
+                block,
+                (_masked(block.attn.qkv, None, reader_keep_), _masked(block.mlp.fc, None, reader_keep_)),
+            )
+        x = run_block(block, x)
+        states.append(x)
+    return jnp.stack(states), (x @ model.transformer.readout.T) * model.s_z()
 
 
 @dataclass(frozen=True)
@@ -274,6 +393,10 @@ class RouteSpec:
     whole mask, and another state `(s / s_lead)^(1/τ)` of it (`route_by_gradient`). It is read inside the backward
     pass, so it costs nothing more, and each slice is normalized on its own. Needs `tau` (the schedule of τ, as
     for the alignment focus); `slice_tau`, `focus_selects` and `focus_abs` are unused."""
+    focus_gradient_share: bool = False
+    """Under `focus_gradient`, score each state by the share of its gradient along the axes (the size of the axis
+    components over the size of the rest) in place of the size of the whole gradient. The scores spread wider than
+    the alignment, so the same sharpness needs a higher `tau`."""
     focus_gradient_slices: bool = False
     """Under `focus_gradient`, take the leader over every pulled slice of the line, so that only the slice with the
     largest gradient has a state with the whole mask. One backward pass cannot do this (the deeper slices are masked
@@ -281,6 +404,19 @@ class RouteSpec:
     (`state_gradients`), costing a forward and a backward more."""
     anti_term: bool = False
     reader_mask: bool = False
+    writer_update: bool = False
+    """Whether the masks act on the writers' weight gradients alone, in place of the gradient through the states:
+    the masks at slice *i + 1* (the pull mask, and the push or its outward form) scale, position by position, the
+    gradient that reaches the weights of the output projections of block *i* (attention and MLP), taken at the
+    projection outputs. Every other weight, and the gradient passed back through the stream, is plain. An outward
+    push then mutes the part that would grow the size of the projection output along the axes. It runs in one
+    backward pass (`masked_matmul`); the masks act before nGPT normalizes and interpolates the output, where
+    `block_local` masks act after."""
+    reader_update: bool = False
+    """Whether a labelled position teaches the readers of the pulled slices only through the axes, position by
+    position: the query, key and value projection and the MLP up-projection of block *i*, for *i* in `slices`,
+    take their weight gradient from the axis components of their input at the positions weighted by `labelled`,
+    and from every component elsewhere. The one-pass, per-position form of `reader_mask` (`masked_matmul`)."""
 
 
 def reader_keep(model: NGPT, spec: RouteSpec) -> PyTree:
@@ -488,7 +624,8 @@ def _gradient_gate_over_slices(model, x, y, spec: RouteSpec, labelled, line_id, 
     member = ((line_id[..., None] == jnp.arange(n_lines)) & (labelled[..., None] > 0)).astype(jnp.float32)
     tau = jnp.asarray(spec.tau) if focus_taus is None else focus_taus[0]
     r = jnp.broadcast_to(route * labelled, g.shape[:-1])
-    return gradient_gate(g, r, member, tau)
+    on_axes = jnp.zeros(g.shape[-1]).at[jnp.asarray(spec.axes)].set(1.0) if spec.focus_gradient_share else None
+    return gradient_gate(g, r, member, tau, on_axes)
 
 
 def _by_gradient(spec: RouteSpec, labelled, line_id, n_lines: int, route, focus_taus, L1: int, width: int):
@@ -500,58 +637,39 @@ def _by_gradient(spec: RouteSpec, labelled, line_id, n_lines: int, route, focus_
     pulled = tuple(sorted(spec.slices))
     r_all = jnp.zeros((L1, *labelled.shape)).at[jnp.asarray(pulled)].set(route * labelled)
     on_axes = jnp.zeros(width).at[jnp.asarray(spec.axes)].set(1.0)
-    return r_all, member, tau, on_axes, pulled
+    return r_all, member, tau, on_axes, pulled, jnp.asarray(float(spec.focus_gradient_share))
 
 
-def make_routed_train_step(  # noqa: C901 — one step with the options of the masks and the terms
-    optimizer: optax.GradientTransformation, spec: RouteSpec, n_lines: int, pull: AnchorSpec | None = None
-):
-    """Build a jitted training step for GR on e₁: cross-entropy alone, with the gradient masked by `routing_masks`.
-
-    The step takes the anchored step's batch, `(x, y, mask, line_id)`, then the scheduled *route* strength and the
-    *push* vector (one entry per slice), then the crop policy's line weights and, unused here, the retain mask, so
-    `sca.compute.routing.train_routed` drives it and SGTM's step through one loop. It returns the model, the
-    optimizer state, the task loss, and two readings with no gradient: the mean `1 − cos` over the labelled
-    positions at the pulled slices (the anchor term's view), and the mean `cos²` over every live position at the
-    push slices (the anti term's view).
-
-    *pull* adds the anchor's own pull to the loss beside the masks: `pooled_anchor_term` on the slices the pull mask
-    acts on, pooled as *pull* says (it needs `tau` set). The step then takes `taus`, a vector of the pull weight and
-    the two pooling temperatures at this step. Under `spec.scheduled_focus` the step takes `taus` too, and the
-    same two temperatures focus the mask. With `spec.anti_term` as well, and the masks at a route strength of
-    zero, the step is the anchored step.
-    """
+def _check_spec(spec: RouteSpec, pull: AnchorSpec | None) -> None:
     if pull is not None and pull.tau is None:
         raise ValueError("the pull term needs a pooled anchor (tau set)")
     if (spec.scheduled_focus or spec.focus_selects) and spec.tau is None:
         raise ValueError("a scheduled or selecting focus needs a focused mask (tau set)")
-    if spec.focus_gradient_slices and not spec.focus_gradient:
+    if (spec.focus_gradient_slices or spec.focus_gradient_share) and not spec.focus_gradient:
         raise ValueError("a gradient focus over slices needs focus_gradient")
     if spec.focus_gradient and (spec.tau is None or spec.focus_selects or spec.update_mute or spec.reader_mask):
         raise ValueError("a gradient focus needs tau set, and works with neither a selecting focus nor two-part grads")
     if spec.focus_selects_slices and not (spec.focus_selects and spec.slice_tau is not None):
         raise ValueError("selecting over slices needs a selecting focus with slice_tau set")
+    if spec.focus_gradient and (spec.writer_update or spec.reader_update):
+        raise ValueError("a gradient focus reads the stream masks; it does not work with the weight masks")
+    if (spec.writer_update or spec.reader_update) and spec.block_local:
+        raise ValueError("weight masks and block-local masks are two forms of the same mask; pick one")
+
+
+def _routed_grads(spec: RouteSpec, n_lines: int, pull: AnchorSpec | None, two_part: bool = True):  # noqa: C901
+    """The gradient of one routed step (`make_routed_train_step`), before the optimizer: a function of the model and
+    the step inputs that returns the gradient, the task loss, the states, the routing weight of each position
+    (`labelled`), the live positions and the push vector as placed on its slices. Without *two_part*, the gradient
+    is pulled back once, and `update_mute` and `reader_mask` are left to the caller.
+    """
+    _check_spec(spec, pull)
     pull_w = None if pull is None or pull.slice_w is None else jnp.asarray(pull.slice_w, dtype=jnp.float32)
     push_sel = None if spec.push_slices is None else tuple(sorted(spec.push_slices))
     pull_sel = tuple(sorted(spec.slices))
+    weight_masks = spec.writer_update or spec.reader_update
 
-    @eqx.filter_jit
-    def train_step(
-        model: NGPT,
-        opt_state: PyTree,
-        x: Int[Array, "B T"],
-        y: Int[Array, "B T"],
-        mask: Float[Array, "B T"],
-        line_id: Int[Array, "B T"],
-        route: Float[Array, ""],
-        push: Float[Array, " L1"],
-        line_w: Float[Array, "B N"] | None = None,
-        retain: Float[Array, "B T"] | None = None,
-        taus: Float[Array, " 3"] | None = None,
-    ):
-        del retain
-        if (pull is not None or spec.scheduled_focus) != (taus is not None):
-            raise ValueError("pass taus exactly when the step has a pull term or a scheduled focus")
+    def grads_of(model, x, y, mask, line_id, route, push, line_w, taus):
         L1 = len(model.transformer.blocks) + 1
         push_v = push if push_sel is None else push * jnp.zeros(L1).at[jnp.asarray(push_sel)].set(1.0)
         labelled = mask if line_w is None else mask * jnp.take_along_axis(line_w, line_id, axis=1)
@@ -591,12 +709,27 @@ def make_routed_train_step(  # noqa: C901 — one step with the options of the m
                 loss = loss + taus[0] * term
             return loss
 
+        def stream(m):
+            if weight_masks:
+                return stream_and_logits_weight_masked(
+                    m,
+                    x,
+                    masks if spec.writer_update else None,
+                    outward if spec.writer_update else None,
+                    labelled if spec.reader_update else None,
+                    pull_sel,
+                    spec.axes,
+                )
+            return stream_and_logits_routed(m, x, masks, outward, spec.block_local, by_gradient)
+
         def loss_fn(m):
-            states, logits = stream_and_logits_routed(m, x, masks, outward, spec.block_local, by_gradient)
+            states, logits = stream(m)
             task = cross_entropy(logits, y)
             return task + terms(states), (task, states)
 
-        if spec.update_mute or spec.reader_mask:
+        if two_part and (spec.update_mute or spec.reader_mask):
+            if weight_masks:
+                raise ValueError("the two-part masks need the stream masks; use the weight-mask forms alone")
             # The task loss in two parts by position, pulled back separately through one forward pass, as in the
             # SGTM step: the labelled contexts, and the rest with the terms on the states. Under `reader_mask` the
             # labelled part is kept off the readers' other input columns; under `update_mute` the rest is muted on
@@ -606,21 +739,85 @@ def make_routed_train_step(  # noqa: C901 — one step with the options of the m
             grads = _join_two_part(g_rest, g_lab, model, spec, push_v)
         else:
             (_, (task, states)), grads = eqx.filter_value_and_grad(loss_fn, has_aux=True)(model)
-        updates, opt_state = optimizer.update(grads, opt_state, eqx.filter(model, eqx.is_inexact_array))
-        model = eqx.apply_updates(model, updates)
-        if spec.writer_decay:
-            model = decay_writer_rows(model, push_v, spec.axes)
-        model = model.normalize_weights()
-        if spec.clean_embedding:
-            model = clean_embedding_rows(model, jnp.arange(model.transformer.wte.shape[0]))
+        return grads, task, states, labelled, live, push_v
 
-        states = jax.lax.stop_gradient(states)
-        cos = axes_alignment(states, spec.axes)  # (L1, B, T)
-        pulled = cos[jnp.asarray(pull_sel)]
-        pull_view = jnp.sum((1.0 - pulled) * labelled) / (len(pull_sel) * (jnp.sum(labelled) + 1e-8))
-        anti_cos = cos if push_sel is None else cos[jnp.asarray(push_sel)]
-        anti_view = jnp.sum(anti_cos**2 * live) / (anti_cos.shape[0] * (jnp.sum(live) + 1e-8))
-        return model, opt_state, task, pull_view, anti_view
+    return grads_of
+
+
+def _finish_step(model, opt_state, grads, optimizer, spec: RouteSpec, push_v):
+    """Apply *grads* and the steps that follow every update: renormalizing, and the decay or the clean table."""
+    updates, opt_state = optimizer.update(grads, opt_state, eqx.filter(model, eqx.is_inexact_array))
+    model = eqx.apply_updates(model, updates)
+    if spec.writer_decay:
+        model = decay_writer_rows(model, push_v, spec.axes)
+    model = model.normalize_weights()
+    if spec.clean_embedding:
+        model = clean_embedding_rows(model, jnp.arange(model.transformer.wte.shape[0]))
+    return model, opt_state
+
+
+def _views(states, labelled, live, spec: RouteSpec) -> tuple:
+    """The two readings with no gradient: the mean `1 − cos` over the labelled positions at the pulled slices, and
+    the mean `cos²` over every live position at the push slices. Each is a sum, the positions it counts, and the
+    slices it counts over.
+    """
+    pull_sel = tuple(sorted(spec.slices))
+    push_sel = None if spec.push_slices is None else tuple(sorted(spec.push_slices))
+    cos = axes_alignment(jax.lax.stop_gradient(states), spec.axes)  # (L1, B, T)
+    pulled = cos[jnp.asarray(pull_sel)]
+    anti_cos = cos if push_sel is None else cos[jnp.asarray(push_sel)]
+    return (
+        (jnp.sum((1.0 - pulled) * labelled), jnp.sum(labelled), len(pull_sel)),
+        (jnp.sum(anti_cos**2 * live), jnp.sum(live), anti_cos.shape[0]),
+    )
+
+
+def _mean_of(view) -> Float[Array, ""]:
+    total, count, n_slices = view
+    return total / (n_slices * (count + 1e-8))
+
+
+def make_routed_train_step(
+    optimizer: optax.GradientTransformation, spec: RouteSpec, n_lines: int, pull: AnchorSpec | None = None
+):
+    """Build a jitted training step for GR on e₁: cross-entropy alone, with the gradient masked by `routing_masks`.
+
+    The step takes the anchored step's batch, `(x, y, mask, line_id)`, then the scheduled *route* strength and the
+    *push* vector (one entry per slice), then the crop policy's line weights and, unused here, the retain mask, so
+    `sca.compute.routing.train_routed` drives it and SGTM's step through one loop. It returns the model, the
+    optimizer state, the task loss, and two readings with no gradient: the mean `1 − cos` over the labelled
+    positions at the pulled slices (the anchor term's view), and the mean `cos²` over every live position at the
+    push slices (the anti term's view).
+
+    *pull* adds the anchor's own pull to the loss beside the masks: `pooled_anchor_term` on the slices the pull mask
+    acts on, pooled as *pull* says (it needs `tau` set). The step then takes `taus`, a vector of the pull weight and
+    the two pooling temperatures at this step. Under `spec.scheduled_focus` the step takes `taus` too, and the
+    same two temperatures focus the mask. With `spec.anti_term` as well, and the masks at a route strength of
+    zero, the step is the anchored step.
+    """
+    grads_of = _routed_grads(spec, n_lines, pull)
+
+    @eqx.filter_jit
+    def train_step(
+        model: NGPT,
+        opt_state: PyTree,
+        x: Int[Array, "B T"],
+        y: Int[Array, "B T"],
+        mask: Float[Array, "B T"],
+        line_id: Int[Array, "B T"],
+        route: Float[Array, ""],
+        push: Float[Array, " L1"],
+        line_w: Float[Array, "B N"] | None = None,
+        retain: Float[Array, "B T"] | None = None,
+        taus: Float[Array, " 3"] | None = None,
+    ):
+        del retain
+        if (pull is not None or spec.scheduled_focus) != (taus is not None):
+            raise ValueError("pass taus exactly when the step has a pull term or a scheduled focus")
+        grads, task, states, labelled, live, push_v = grads_of(model, x, y, mask, line_id, route, push, line_w, taus)
+        model, opt_state = _finish_step(model, opt_state, grads, optimizer, spec, push_v)
+        pull_view, anti_view = _views(states, labelled, live, spec)
+        return model, opt_state, task, _mean_of(pull_view), _mean_of(anti_view)
 
     return train_step
 
@@ -933,3 +1130,139 @@ def sample_routed_batches(
             line_w.astype(np.float32),
             retain_mask.astype(np.float32),
         )
+
+
+# =============================================================================================
+# Batches split by label
+# =============================================================================================
+
+
+def split_by_label(batch: tuple[np.ndarray, ...], slot: int) -> tuple[tuple[np.ndarray, ...], tuple[np.ndarray, ...]]:
+    """Take the labelled lines out of a batch of `sample_routed_batches`.
+
+    Every line with a routing weight (`mask` times its line weight) is copied to a row of its own, *slot* tokens
+    long, from the start of the row, and its place in the batch is blanked (token 0, no target, no label), keeping
+    its closing newline so the lines after it stay apart. Attention stays within a line and the positions are
+    rotary, so each line gives the same gradient in either place.
+
+    Returns the blanked batch, and the labelled lines as `(x, y, mask, line_w)`, one row each, with the line weight
+    of each line.
+    """
+    x, y, mask, line_id, line_w, retain = batch
+    B, T = x.shape
+    lab_line = labelled_lines(mask, line_id, line_w)
+    moved = np.argwhere(lab_line)
+    order = np.full(line_w.shape, -1)
+    order[moved[:, 0], moved[:, 1]] = np.arange(len(moved))
+    k = np.take_along_axis(order, line_id, axis=1)  # (B, T): the row of each moved position, −1 where it stays
+    sel = k >= 0
+    starts = np.stack([np.searchsorted(line_id[b], np.arange(line_w.shape[1])) for b in range(B)])
+    rank = np.arange(T)[None, :] - np.take_along_axis(starts, line_id, axis=1)
+    b_idx, t_idx = np.nonzero(sel)
+    kk, rr = k[b_idx, t_idx], rank[b_idx, t_idx]
+    if len(rr) and rr.max() >= slot:
+        raise ValueError(f"a labelled line is longer than the slot ({slot} tokens)")
+    lx = np.zeros((len(moved), slot), x.dtype)
+    ly = np.zeros((len(moved), slot), y.dtype)
+    lmask = np.zeros((len(moved), slot), mask.dtype)
+    lx[kk, rr], ly[kk, rr], lmask[kk, rr] = x[b_idx, t_idx], y[b_idx, t_idx], mask[b_idx, t_idx]
+    lw = line_w[moved[:, 0], moved[:, 1]]
+
+    ux = x.copy()
+    ends = _line_ends(line_id)
+    ux[sel & ~ends] = 0
+    uy = np.where(sel, 0, y).astype(y.dtype)
+    umask = np.where(sel, 0, mask).astype(mask.dtype)
+    return (ux, uy, umask, line_id, line_w, retain), (lx, ly, lmask, lw)
+
+
+def labelled_lines(mask: np.ndarray, line_id: np.ndarray, line_w: np.ndarray) -> np.ndarray:
+    """Whether each line of each window has a routing weight somewhere, shaped like *line_w*."""
+    rows, cols = np.nonzero(mask * np.take_along_axis(line_w, line_id, axis=1) > 0)
+    out = np.zeros(line_w.shape, bool)
+    out[rows, line_id[rows, cols]] = True
+    return out
+
+
+def _line_ends(line_id: np.ndarray) -> np.ndarray:
+    """Whether each position is the last of its line in the window."""
+    last = np.ones(line_id.shape, bool)
+    last[:, :-1] = line_id[:, 1:] != line_id[:, :-1]
+    return last
+
+
+def pack_lines(lines: tuple[np.ndarray, ...], rows: int, n_lines: int) -> tuple[tuple[np.ndarray, ...], int]:
+    """The labelled microbatch: the first *rows* of *lines* (`split_by_label`), padded with empty rows, as
+    `(x, y, mask, line_id, line_w)` with one line per row; and how many lines did not fit.
+    """
+    lx, ly, lmask, lw = (a[:rows] for a in lines)
+    n, slot = len(lx), lines[0].shape[1]
+    pad = rows - n
+
+    def padded(a):
+        return np.concatenate([a, np.zeros((pad, *a.shape[1:]), a.dtype)])
+
+    line_w = np.zeros((rows, n_lines), np.float32)
+    line_w[:n, 0] = lw
+    return (padded(lx), padded(ly), padded(lmask), np.zeros((rows, slot), np.int32), line_w), len(lines[0]) - n
+
+
+def make_split_routed_step(optimizer: optax.GradientTransformation, spec: RouteSpec, n_lines: int):
+    """`make_routed_train_step` on a batch split by label (`split_by_label`): one optimizer update from the gradient
+    of the unlabelled microbatch and that of the labelled one, each weighted by its share of the scored tokens.
+
+    The unlabelled microbatch takes the push alone, with no focus, so it costs a plain step plus whatever the push
+    costs; the labelled one takes the pull mask and its focus. Under `update_mute` the whole unlabelled gradient is
+    muted on the writers, and under `reader_mask` the whole labelled gradient is kept off the readers' other input
+    columns, each after one backward pass; these match the mixed step when labelled lines have a line weight of 1.
+    The loss terms (`anti_term`) are not split: they cost what a plain step does on mixed batches.
+
+    The step takes the routed step's inputs (on the batch with the labelled lines blanked), then the labelled
+    microbatch's `(x, y, mask, line_id, line_w)` (`pack_lines`), then `taus` under `scheduled_focus`.
+    """
+    from dataclasses import replace
+
+    if spec.anti_term:
+        raise ValueError("the loss terms need no split; train them on mixed batches")
+    _check_spec(spec, None)
+    unlab_spec = replace(
+        spec,
+        tau=None,
+        slice_tau=None,
+        scheduled_focus=False,
+        focus_selects=False,
+        focus_selects_slices=False,
+        focus_gradient=False,
+        focus_gradient_slices=False,
+        focus_gradient_share=False,
+        reader_update=False,
+    )
+    lab_grads = _routed_grads(spec, n_lines, None, two_part=False)
+    unlab_grads = _routed_grads(unlab_spec, n_lines, None, two_part=False)
+
+    @eqx.filter_jit
+    def train_step(model, opt_state, x, y, mask, line_id, route, push, line_w, retain, lx, ly, lmask, lline_id,
+                   lline_w, taus=None):  # fmt: skip
+        del retain
+        if spec.scheduled_focus != (taus is not None):
+            raise ValueError("pass taus exactly when the step has a scheduled focus")
+        g_u, t_u, st_u, lab_u, live_u, push_v = unlab_grads(
+            model, x, y, jnp.zeros_like(mask), line_id, route, push, line_w, None
+        )
+        g_l, t_l, st_l, lab_l, live_l, _ = lab_grads(model, lx, ly, lmask, lline_id, route, push, lline_w, taus)
+        if spec.update_mute:
+            g_u = mute_writer_growth(g_u, model, push_v, spec.axes)
+        if spec.reader_mask:
+            g_l = jax.tree.map(jnp.multiply, g_l, reader_keep(model, spec))
+        n_u = jnp.sum(y != 0).astype(jnp.float32)
+        n_l = jnp.sum(ly != 0).astype(jnp.float32)
+        n = jnp.maximum(n_u + n_l, 1.0)
+        grads = jax.tree.map(lambda a, b: (n_u * a + n_l * b) / n, g_u, g_l)
+        task = (n_u * t_u + n_l * t_l) / n
+        model, opt_state = _finish_step(model, opt_state, grads, optimizer, spec, push_v)
+        pull_view, anti_l = _views(st_l, lab_l, live_l, spec)
+        _, anti_u = _views(st_u, lab_u, live_u, spec)
+        anti = (anti_u[0] + anti_l[0], anti_u[1] + anti_l[1], anti_u[2])
+        return model, opt_state, task, _mean_of(pull_view), _mean_of(anti)
+
+    return train_step
