@@ -862,8 +862,14 @@ SPLIT_SPECS = {
         tau=0.1, slice_tau=0.1, push_outward=True, push_unlabelled=True, writer_update=True, reader_update=True
     ),  # fmt: skip
     "writers after their step, weighted readers": RouteSpec(
-        tau=0.1, slice_tau=0.1, push_outward=True, push_unlabelled=True, writer_update=True, writer_step=True,
-        reader_update=True, reader_weighted=True,
+        tau=0.1,
+        slice_tau=0.1,
+        push_outward=True,
+        push_unlabelled=True,
+        writer_update=True,
+        writer_step=True,
+        reader_update=True,
+        reader_weighted=True,
     ),  # fmt: skip
     "update mute": RouteSpec(update_mute=True, push_unlabelled=True),
     "reader mask": RouteSpec(reader_mask=True),
