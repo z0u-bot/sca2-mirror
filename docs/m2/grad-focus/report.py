@@ -10,10 +10,12 @@ r"""
 
 /// tip |
 <!-- lede -->
-We focused the update mask by the size of the task gradient at each state, in place of how far the state leans along $e_1$. It put the whole mask on an `=` state, and little of the op went onto $e_1$.
+We focused the update mask by the task gradient at each state, in place of how far the state leans along $e_1$. Focused on the size of the gradient, the mask went to an `=` state and little of the op went onto $e_1$. Focused on the share of the gradient that lies along $e_1$, it went mostly to the answers and the edit removed most of the op, a little less than with the base focus.
 ///
 
-In both runs the focus chose an `=` state at every checkpoint, mostly at slice 1 and most often in the first example. The edit removed a fifth to a third of `difference`, where the base removes most of it. Spill stayed near zero, and the model learned about as well as with the base focus. Two runs don't say which of three things accounts for the low removal: the position, the slice, or masking only one state per context.
+Under the size focus, in both runs the mask went to an `=` state at every checkpoint, mostly at slice 1 and most often in the first example. The edit removed a fifth to a third of `difference`, where the base removes most of it. Spill stayed near zero, and the model learned about as well as with the base focus. Two runs don't say which of three things accounts for the low removal: the position, the slice, or masking only one state per context.
+
+Under the share focus, the edit removed 0.69 and 0.81 of `difference`, against 0.82 and 0.88 for its base at the same seeds. One of the two runs spilled past the D2.2 criterion. This focus needs no lean to start from, so it seems worth a few more seeds.
 
 The best mask so far, from the [update-mask experiment](/docs/m2/update-mask/report.py), decides where to act on a labelled `difference` context from how far each state already lies along $e_1$. Here the state with the largest task gradient gets the whole mask instead. This focus needs no existing lean to start from, and we hoped it would find the states the answer depends on.
 """
@@ -49,14 +51,31 @@ def fetch_optional(ref: str) -> Any | None:
 OPS: tuple[str, ...] = tuple(ex.OP_NAMES)
 D = OPS.index(ex.ANCHORED_OP)
 OTHER = [o for o in range(len(OPS)) if o != D]
-GRAD = "grad-mute-r2"
-SHOWN = {ex.BASE: "focus on |α| (base)", GRAD: "focus on the gradient"}
+GRAD, SHARE = "grad-mute-r2", "share-each-mute-r2"
+SHOWN = {
+    ex.BASE: "focus on |α| (base)",
+    GRAD: "focus on the gradient",
+    ex.SHARE_BASE: "focus on |α|, slice by slice (base)",
+    SHARE: "focus on the gradient share along $e_1$",
+}
 
-_BASE = {lab: r for lab, r in (fetch_optional(um.RESULTS_REF) or {"runs": {}})["runs"].items() if r["kind"] == ex.BASE}
+_BASE = {
+    lab: r
+    for lab, r in (fetch_optional(um.RESULTS_REF) or {"runs": {}})["runs"].items()
+    if r["kind"] in (ex.BASE, ex.SHARE_BASE)
+}
 _OURS = (fetch_optional(ex.RESULTS_REF) or {"runs": {}})["runs"]
 RUNS: dict[str, dict] = _BASE | _OURS
 SELECTION: dict[str, dict] = (fetch_optional(ex.SELECTION_REF) or {"runs": {}})["runs"]
-WOULD: dict[str, dict] = (fetch_optional(ex.SELECTION_BASE_REF) or {"runs": {}})["runs"]
+_WOULD: dict[str, dict] = (fetch_optional(ex.SELECTION_BASE_REF) or {"runs": {}})["runs"]
+
+
+def would(kind: str) -> dict[str, dict]:
+    """The focus of condition *kind* measured on its base runs, by base label."""
+    return {k.split(":", 1)[1]: v for k, v in _WOULD.items() if k.split(":", 1)[0] == kind}
+
+
+WOULD = would(GRAD)
 
 
 def of_condition(kind: str) -> list[str]:
@@ -64,6 +83,7 @@ def of_condition(kind: str) -> list[str]:
 
 
 BASE_RUNS, GRAD_RUNS = of_condition(ex.BASE), of_condition(GRAD)
+SHARE_BASE_RUNS, SHARE_RUNS = of_condition(ex.SHARE_BASE), of_condition(SHARE)
 SEEDS = sorted({RUNS[lab]["model_seed"] for lab in GRAD_RUNS})
 
 
@@ -118,12 +138,12 @@ def table_html(head: list[str], rows: list[list[str]], caption: str) -> str:
     return figure_html(f"<table><thead><tr>{ths}</tr></thead><tbody>{body}</tbody></table>", caption=caption)
 
 
-def end_table(caption: str) -> str:
+def end_table(caption: str, pairs: tuple[tuple[str, list[str]], ...]) -> str:
     """One row per condition at the seeds of the gradient runs: median with the range."""
     head = ["focus", "`difference`", "removal ↑", "other ops", "spill ↓"]
     keys = ("difference", "removal", "task", "spill")
     rows = [[f"control, no mask ({len(CONTROL)} runs)", *(spread([c[k] for c in CONTROL]) for k in keys)]]
-    for kind, labels in ((ex.BASE, BASE_RUNS), (GRAD, GRAD_RUNS)):
+    for kind, labels in pairs:
         labs = [lab for lab in labels if RUNS[lab]["model_seed"] in SEEDS and lab in G]
         rows.append([
             f"{SHOWN[kind]} ({len(labs)} runs)",
@@ -138,9 +158,9 @@ if not (GRAD_RUNS and all(lab in G and lab in SELECTION for lab in GRAD_RUNS) an
     stop("Results to come.")
 
 
-def placement_data() -> dict:
-    """The role and slice of the whole mask over training, for the gradient runs and for the gradient focus measured
-    on the base runs.
+def placement_data(kind: str = GRAD) -> dict:
+    """The role and slice of the whole mask over training, for the runs of condition *kind* and for its focus
+    measured on its base runs.
     """
 
     def runs_of(sels: dict[str, dict], labels: list[str]) -> list[dict]:
@@ -152,9 +172,40 @@ def placement_data() -> dict:
 
     return {
         "columns": [
-            {"name": "gradient focus, measured on the base runs", "runs": runs_of(WOULD, sorted(WOULD))},
-            {"name": "gradient focus, in training", "runs": runs_of(SELECTION, GRAD_RUNS)},
+            {"name": "focus measured on the base runs", "runs": runs_of(would(kind), sorted(would(kind)))},
+            {"name": "focus in training", "runs": runs_of(SELECTION, of_condition(kind))},
         ]
+    }
+
+
+def share_placement_data() -> dict:
+    """As `placement_data` for the share focus, which has a leader at each slice: the share of (context, slice)
+    pairs whose leader is at each role, and at each slice the share of contexts whose leader is at an answer.
+    """
+
+    def one(sel: dict) -> tuple[np.ndarray, np.ndarray]:
+        top = np.array(sel["top"]).reshape(3, 4, 6)
+        return top.sum(axis=(0, 1)) / 3, top[:, :, 4].sum(axis=1)
+
+    def runs_of(sels: dict[str, dict], labels: list[str]) -> list[dict]:
+        out = []
+        for lab in labels:
+            sel = sels[lab]
+            epochs = sorted(int(e) for e in sel.get("along", {}))
+            parts = [one(sel["along"][str(e)]) for e in epochs] + [one(sel)]
+            out.append({
+                "epochs": [*epochs, ex.EPOCHS],
+                "roles": [p[0].tolist() for p in parts],
+                "slices": [p[1].tolist() for p in parts],
+            })  # fmt: skip
+        return out
+
+    return {
+        "columns": [
+            {"name": "focus measured on the base runs", "runs": runs_of(would(SHARE), sorted(would(SHARE)))},
+            {"name": "focus in training", "runs": runs_of(SELECTION, SHARE_RUNS)},
+        ],
+        "slice_label": "share at the answers",
     }
 
 
@@ -163,19 +214,20 @@ ROLE_MARKS = ("o", "v", "s", "D", "^", "P")
 SLICE_MARKS = ("o", "s", "^")
 
 
+_PLACEMENT_CAPTION = """
+    **Where the gradient focus puts the whole mask, over training.** Left: the focus measured on the
+    checkpoints of the four base runs, which trained with the |α| focus. Right: the runs trained with the gradient
+    focus. Top row: the share of held-out `difference` contexts in which the state with the whole mask is at
+    each role (any of the four equations). Bottom row: the same by slice. The thick line is the median over
+    runs, the hairlines are the runs.
+"""
+
+
 @memo
-def placement_draw(data: dict, alt_text: str) -> str:
-    @themed(
-        name="grad-focus-placement",
-        alt_text=alt_text,
-        caption="""
-            **Where the gradient focus puts the whole mask, over training.** Left: the focus measured on the
-            checkpoints of the four base runs, which trained with the |α| focus. Right: the runs trained with the gradient
-            focus. Top row: the share of held-out `difference` contexts in which the state with the whole mask is at
-            each role (any of the four equations). Bottom row: the same by slice. The thick line is the median over
-            runs, the hairlines are the runs.
-        """,
-    )
+def placement_draw(
+    data: dict, alt_text: str, caption: str = _PLACEMENT_CAPTION, name: str = "grad-focus-placement"
+) -> str:
+    @themed(name=name, alt_text=alt_text, caption=caption)
     def _plot() -> plt.Figure:
         cols = data["columns"]
         fig, axes = plt.subplots(2, len(cols), figsize=(6.4, 3.8), layout="constrained", sharex=True, sharey=True)
@@ -204,7 +256,7 @@ def placement_draw(data: dict, alt_text: str) -> str:
                 if j == len(cols) - 1:
                     ax.legend(fontsize=6, frameon=False, loc="center left", bbox_to_anchor=(1.0, 0.5))
             axes[0, 0].set_ylabel("share at role", fontsize=7)
-            axes[1, 0].set_ylabel("share at slice", fontsize=7)
+            axes[1, 0].set_ylabel(data.get("slice_label", "share at slice"), fontsize=7)
         return fig
 
     return _plot()
@@ -224,9 +276,9 @@ _placement_alt = (
 )
 
 f"""
-## Results
+## The size of the gradient
 
-{end_table(_table_caption)}
+{end_table(_table_caption, ((ex.BASE, BASE_RUNS), (GRAD, GRAD_RUNS)))}
 
 <!-- No figure beside the table: three conditions and four measurements, with the removal column the only one that differs much. -->
 
@@ -251,6 +303,40 @@ That oracle differed in other ways, though. It masked every `=` state at slices 
 In this task, the size of the plain task gradient seems to follow how hard each prediction is. It was a poor guide to where the mask should act.
 """
 
+_share_alt = (
+    "Two columns of line charts over epochs 4 to 400 on a log axis, for the share focus. Top row, share of (context,"
+    " slice) pairs whose leader is at each role: at epoch 4 the leaders are spread over `=`, the operands and the"
+    " separator; from epoch 16 or 32 the answer line rises to about half to four-fifths, both on the base checkpoints"
+    " and in training, with the operands and `=` taking most of the rest. Bottom row, the share of contexts whose leader"
+    " is at an answer, for each slice: all three slices rise together to between a half and nearly all."
+)
+
+_share_caption = """
+    **Where the share focus puts the whole mask, over training.** Left: the focus measured on the checkpoints of the
+    four base runs, which trained with the slice-by-slice |α| focus. Right: the runs trained with the share focus.
+    This focus has a leader at each slice. Top row: the share of (context, slice) pairs whose leader is at each role.
+    Bottom row: at each slice, the share of contexts whose leader is at an answer. The thick line is the median over
+    runs, the hairlines are the runs.
+"""
+
+f"""
+## The share along $e_1$
+
+The size of the gradient follows how hard a prediction is, whatever direction it points. So we tried a score that looks at its direction instead: the size of the component along $e_1$, divided by the size of the rest. A state scores high where the task would push it along $e_1$ more than off it, whether it is hard to predict or not.
+
+We ran it with the cheap form, which picks a leader at each slice in the one backward pass the update mask already makes. Its base is the update-mask condition with the same form of focus, slice by slice, on $|\\alpha|$. The runs trained on batches split by label.
+
+{end_table(_table_caption, ((ex.SHARE_BASE, SHARE_BASE_RUNS), (SHARE, SHARE_RUNS)))}
+
+The edit removed most of `difference`, a little less than with the base focus at the same seeds. In the run with seed 900 it also took 0.03 from another op, past the criterion; the other run took nothing. Both runs learned `difference` and the other ops about as well as the base.
+
+The figure shows where the whole mask went. Early on the leaders are spread over the `=` states, the operands and the separators. From epoch 16 or 32 they gather at the answers, both in training and when the focus is measured on the base checkpoints.
+
+{placement_draw(share_placement_data(), _share_alt, _share_caption, "grad-focus-share-placement")}
+
+So by direction, the gradient points to roughly the states the $|\\alpha|$ focus picks. It gets there without first needing a lean along $e_1$, though by epoch 32 the base runs already had one, and the measurement on their checkpoints may partly follow it. Two runs are few, and the gap in removal is small beside the spread between seeds.
+"""
+
 # %%
 
 r"""
@@ -262,7 +348,9 @@ Within a context, the base focus gives the whole mask to the state that leans mo
 
 Each step first runs a plain backward pass to get these gradients, then gives each state the mask strength $(s / s_{\mathrm{lead}})^{1/\tau}$, where $s_{\mathrm{lead}}$ is the largest size over the positions and slices of its context. $\tau$ eases from 1 to 0.1 by epoch 100, as in the base (a lower $\tau$ concentrates the mask on the leader).
 
-Only the gradient off $e_1$ is masked, and no gradient is scaled up. The extra pass costs about 40% more per step. A cheaper form, which we did not run, would normalize each slice on its own; that fits inside the one backward pass the update mask already makes.
+Only the gradient off $e_1$ is masked, and no gradient is scaled up. The extra pass costs about 40% more per step. A cheaper form normalizes each slice on its own, which fits inside the one backward pass the update mask already makes; the share focus below uses it.
+
+The share focus scores each state by $|g_1| / \lVert g_{\perp} \rVert$, the size of the gradient along $e_1$ over the size of the rest, and takes its leader at each slice on its own. Its log spreads about ten times wider than that of $|\alpha|$, so $\tau$ eases from 10 to 1 by epoch 100, ten times the base schedule: on the base checkpoints, $\tau = 1$ gives each slice about the share of mask that the $|\alpha|$ focus gives at 0.1. The mask and mute weights are those of the base, `upd-each-mute-r2`. We also measured a focus on $|g_1|$ alone on the base checkpoints: like the size, it led at the `=` states, so we did not train it.
 
 Everything else, seeds included, is the base condition. Both conditions kept checkpoints along training, so the gradient focus could also be measured on the base runs without training.
 
