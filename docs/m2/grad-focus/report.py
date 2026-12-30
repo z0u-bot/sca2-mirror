@@ -17,7 +17,7 @@ The best mask so far, from the [update-mask experiment](/docs/m2/update-mask/rep
 
 Under the size focus, the mask went to an `=` state at every checkpoint in both runs. That state was mostly at slice 1, and most often in the first example. The edit removed a fifth to a third of `difference`, where the base removes most of it. Spill stayed near zero, and the model learned about as well as with the base focus. With two runs we can't tell whether the position, the slice, or masking only one state per context accounts for the low removal.
 
-Under the share focus, the edit removed 0.69 and 0.81 of `difference`, against 0.82 and 0.88 for its base at the same seeds. One of the two runs spilled past the D2.2 criterion. Since this focus also starts without a lean, more seeds may be worth running.
+Under the share focus, the edit removed 0.69 and 0.81 of `difference`, against 0.82 and 0.88 for its base at the same seeds. One of the two runs spilled past the D2.2 criterion. With no focus at all, the same mask left the model open to an edit along any axis, which removed most of `difference` as well, so the focus does much of the work. Since this focus also starts without a lean, more seeds may be worth running.
 """
 
 # %%
@@ -51,12 +51,13 @@ def fetch_optional(ref: str) -> Any | None:
 OPS: tuple[str, ...] = tuple(ex.OP_NAMES)
 D = OPS.index(ex.ANCHORED_OP)
 OTHER = [o for o in range(len(OPS)) if o != D]
-GRAD, SHARE = "grad-mute-r2", "share-each-mute-r2"
+GRAD, SHARE, FLAT = "grad-mute-r2", "share-each-mute-r2", "flat-mute-r2"
 SHOWN = {
     ex.BASE: "focus on |α| (base)",
     GRAD: "focus on the gradient",
     ex.SHARE_BASE: "focus on |α|, slice by slice (base)",
     SHARE: "focus on the gradient share along e₁",
+    FLAT: "no focus (flat mask)",
 }
 
 _BASE = {
@@ -83,7 +84,7 @@ def of_condition(kind: str) -> list[str]:
 
 
 BASE_RUNS, GRAD_RUNS = of_condition(ex.BASE), of_condition(GRAD)
-SHARE_BASE_RUNS, SHARE_RUNS = of_condition(ex.SHARE_BASE), of_condition(SHARE)
+SHARE_BASE_RUNS, SHARE_RUNS, FLAT_RUNS = of_condition(ex.SHARE_BASE), of_condition(SHARE), of_condition(FLAT)
 SEEDS = sorted({RUNS[lab]["model_seed"] for lab in GRAD_RUNS})
 
 
@@ -387,10 +388,12 @@ In this task, the size of the plain task gradient seems to follow how hard each 
 """
 
 _share_sites_alt = (
-    "Line charts by position, one row per slice (4 at the top) and two columns: the slice-by-slice |α| focus and the"
-    " share focus. In both, difference peaks at every answer at about 0.12 to 0.26 and is near zero between them;"
+    "Line charts by position, one row per slice (4 at the top) and three columns: the slice-by-slice |α| focus, the"
+    " share focus and no focus. In the two focused columns, difference peaks at every answer at about 0.12 to 0.26 and is near zero between them;"
     " the other ops sit lower, at about 0.03 to 0.11 at the answers. Under the share focus the difference peaks are"
-    " a little higher at slices 3 and 4, and at slice 1 the other ops peak as high as difference, about 0.11."
+    " a little higher at slices 3 and 4, and at slice 1 the other ops peak as high as difference, about 0.11. With no"
+    " focus, difference peaks higher (up to about 0.5 at the query answer at slice 2) and also rises between the"
+    " answers, up to about 0.25; at slice 2 the other ops peak at about 0.25 at the answers."
 )
 
 _share_alt = (
@@ -418,13 +421,15 @@ This focus scores a state by the direction of its gradient: the size of the comp
 
 It runs in the cheap form, which picks a leader (the state that gets the whole mask) at each slice, inside the one backward pass the update mask already makes. Its base is the update-mask condition with the same slice-by-slice focus on $|\\alpha|$. The runs trained on batches split by label.
 
-{end_table(_table_caption, ((ex.SHARE_BASE, SHARE_BASE_RUNS), (SHARE, SHARE_RUNS)))}
+{end_table(_table_caption, ((ex.SHARE_BASE, SHARE_BASE_RUNS), (SHARE, SHARE_RUNS), (FLAT, FLAT_RUNS)))}
 
 The edit removed most of `difference`, a little less than with the base focus at the same seeds. In the run with seed 900 it also took 0.03 from another op, past the criterion; the other run took nothing. Both runs learned `difference` and the other ops about as well as the base.
 
-By position, the two focuses leave the states in much the same shape: `difference` lies along $e_1$ at the answers and hardly anywhere else. Under the share focus the answers lie a little further along $e_1$ at slices 3 and 4. At slice 1 the other ops lie as far along $e_1$ as `difference` does, at about a tenth, where with the base focus they lie about half as far.
+To see how much the focus does, we also trained the base with no focus at all: the mask at full strength on every position of a labelled context at slices 1 to 3, with the same update mask, mute, clean table and split batches. Both runs learned every op more slowly and ended lower, `difference` near 0.6 where the focused runs reach about 0.7. The $e_1$ edit took nearly all of `difference`, but so did an edit along any other axis, two-thirds or more of it, along with much of the other ops. So little is left net of those edits, and the negative spill means the $e_1$ edit cost the other ops less than a typical axis did. The scout found the same fragility with its fixed masks over whole contexts (E2). The focus is doing much of the work here.
 
-{sites_draw(sites_data(at_seeds(SHARE_BASE_RUNS) + SHARE_RUNS), _share_sites_alt, "share")}
+By position, the two focuses leave the states in much the same shape: `difference` lies along $e_1$ at the answers and hardly anywhere else. Without a focus, it also lies along $e_1$ at other positions, and at slice 2 the other ops lie along it at the answers about as far as `difference` does at the focused answers. Under the share focus the answers lie a little further along $e_1$ at slices 3 and 4. At slice 1 the other ops lie as far along $e_1$ as `difference` does, at about a tenth, where with the base focus they lie about half as far.
+
+{sites_draw(sites_data(at_seeds(SHARE_BASE_RUNS) + SHARE_RUNS + FLAT_RUNS), _share_sites_alt, "share")}
 
 The next figure shows which role the leader is at, over training. Early on, the leaders are spread over every role. From epoch 16 or 32 they gather at the answers, both in training and when the focus is measured on the base checkpoints. On the base checkpoints they stay there (slice 3 arrives last); in training they drift partly off the answers after epoch 64, toward the operands and `=`, most at slice 3.
 
