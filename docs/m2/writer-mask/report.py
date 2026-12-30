@@ -234,7 +234,9 @@ def draw_block(ax, fill=frozenset(), masks=(), through=False, labels=True, h=0.6
         text = BOX_LABEL[k] if labels else {"r": "r", "w": "w", "s": "step"}[kind]
         ax.text(x, 0, text, ha="center", va="center", fontsize=size, color=fg)
     if labels:
-        for x, label in zip(STATE_X, ("state in\n(slice $\\ell-1$)", "mid-block\nstate", "block output\n(slice $\\ell$)"), strict=True):
+        for x, label in zip(
+            STATE_X, ("state in\n(slice $\\ell-1$)", "mid-block\nstate", "block output\n(slice $\\ell$)"), strict=True
+        ):
             ax.text(x, 0, label, ha="center", va="center", fontsize=5.8, color=fg)
     else:
         for x in STATE_X:
