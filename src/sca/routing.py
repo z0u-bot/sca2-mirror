@@ -1211,6 +1211,7 @@ def make_split_routed_step(optimizer: optax.GradientTransformation, spec: RouteS
         focus_selects=False,
         focus_selects_slices=False,
         reader_update=False,
+        reader_weighted=False,
     )
     lab_grads = _routed_grads(spec, n_lines, None, two_part=False)
     unlab_grads = _routed_grads(unlab_spec, n_lines, None, two_part=False)
