@@ -80,6 +80,10 @@ def edit_measures(axes: dict) -> dict[str, float]:
 
 G = {lab: edit_measures(r["axes"]) for lab, r in RUNS.items() if r.get("axes")}
 
+# The controls of the anneal confirmation (no anchor, no mask, seeds 712 to 719): the edit on plain training.
+_AXES = fetch_optional(ms.fc.ac.AXES_REF) or {"runs": []}
+CONTROL = [edit_measures(r) for r in _AXES["runs"] if r["kind"] == "control"]
+
 ROLES = ("first operand", "`?`", "second operand", "`=`", "answer", "separator")
 
 
@@ -115,12 +119,13 @@ def table_html(head: list[str], rows: list[list[str]], caption: str) -> str:
 def end_table(caption: str) -> str:
     """One row per condition at the seeds of the gradient runs: median with the range."""
     head = ["focus", "`difference`", "removal ↑", "other ops", "spill ↓"]
-    rows = []
+    keys = ("difference", "removal", "task", "spill")
+    rows = [[f"control, no mask ({len(CONTROL)} runs)", *(spread([c[k] for c in CONTROL]) for k in keys)]]
     for kind, labels in ((ex.BASE, BASE_RUNS), (GRAD, GRAD_RUNS)):
         labs = [lab for lab in labels if RUNS[lab]["model_seed"] in SEEDS and lab in G]
         rows.append([
             f"{SHOWN[kind]} ({len(labs)} runs)",
-            *(spread([G[lab][k] for lab in labs]) for k in ("difference", "removal", "task", "spill")),
+            *(spread([G[lab][k] for lab in labs]) for k in keys),
         ])  # fmt: skip
     return table_html(head, rows, caption)
 
@@ -152,6 +157,8 @@ def placement_data() -> dict:
 
 
 ROLE_INKS = ("#8c6d31", "#7b4173", "#bd9e39", "#b2182b", "#2166ac", "#636363")
+ROLE_MARKS = ("o", "v", "s", "D", "^", "P")
+SLICE_MARKS = ("o", "s", "^")
 
 
 @memo
@@ -172,17 +179,17 @@ def placement_draw(data: dict, alt_text: str) -> str:
         fig, axes = plt.subplots(2, len(cols), figsize=(6.4, 3.8), layout="constrained", sharex=True, sharey=True)
         slice_inks = (light_dark("#bbb", "#666"), light_dark("#777", "#999"), light_dark("#222", "#eee"))
         for j, col in enumerate(cols):
-            for row, key, names, inks in (
-                (0, "roles", [r.strip("`") for r in ROLES], [light_dark(c, c) for c in ROLE_INKS]),
-                (1, "slices", ["slice 1", "slice 2", "slice 3"], list(slice_inks)),
+            for row, key, names, inks, marks in (
+                (0, "roles", [r.strip("`") for r in ROLES], [light_dark(c, c) for c in ROLE_INKS], ROLE_MARKS),
+                (1, "slices", ["slice 1", "slice 2", "slice 3"], list(slice_inks), SLICE_MARKS),
             ):
                 ax = axes[row, j]
-                for k, (name, ink) in enumerate(zip(names, inks, strict=True)):
+                for k, (name, ink, mark) in enumerate(zip(names, inks, marks, strict=True)):
                     ys = np.array([r[key] for r in col["runs"]])[:, :, k]
                     x = col["runs"][0]["epochs"]
                     for y in ys:
                         ax.plot(x, y, "-", lw=0.5, color=ink, alpha=0.6)
-                    ax.plot(x, np.median(ys, axis=0), "-o", ms=2.5, lw=1.4, color=ink, label=name)
+                    ax.plot(x, np.median(ys, axis=0), "-", marker=mark, ms=3.5, lw=1.4, color=ink, label=name)
                 ax.set_xscale("log", base=2)
                 ax.set_xticks([4, 16, 64, 256], ["4", "16", "64", "256"])
                 ax.xaxis.set_minor_locator(plt.NullLocator())
@@ -202,7 +209,7 @@ def placement_draw(data: dict, alt_text: str) -> str:
 
 
 _table_caption = """
-    **End-of-training measurements at the same seeds.** Median over the runs, with the smallest and largest beneath.
+    **End-of-training measurements.** Median over the runs, with the smallest and largest beneath. The masked runs share seeds 900 and 901; the controls are eight runs of plain training (seeds 712 to 719).
     `difference` and other ops: expected match as trained. Removal: the share of `difference` the $e_1$ edit takes
     away, net of the same edit along other axes. Spill: the largest net drop on another op; the D2.2 criterion is 0.02.
 """
@@ -217,11 +224,11 @@ _placement_alt = (
 f"""
 ## Results
 
-The gradient focus ran at seeds 900 and 901. The table compares the two runs with the base runs at the same seeds.
+The gradient focus ran at seeds 900 and 901. The table compares the two runs with the base runs at the same seeds, and with plain training.
 
 {end_table(_table_caption)}
 
-The model learned every op about as well as with the base focus, and the edit took nothing from the other ops. But it took little from `difference` either: a fifth to a third net of the edit along other axes, and under half before that. At the end of training the `difference` states lie less than a tenth of the way along $e_1$ at any slice, where in the base runs they reach about a quarter at slice 2. Two seeds are few, but the gap from the base is wide and both runs agree, so we did not run the other two.
+The model learned every op about as well as with the base focus, and the edit took nothing from the other ops. It took some of `difference`: a fifth to a third net of the edit along other axes, and under half before that. That is more than on plain training, where the edit removes nothing, but far less than with the base focus. At the end of training the `difference` states lie less than a tenth of the way along $e_1$ at any slice, where in the base runs they reach about a quarter at slice 2. Two seeds are few, but the gap from the base is wide and both runs agree, so we did not run the other two.
 
 The figure shows where the focus put the whole mask.
 
@@ -241,7 +248,7 @@ r"""
 
 The base is the `upd-mute-r2` condition: a mask on slices 1 to 3 of the half of the `difference` contexts that have a label, acting on the update of the block that writes each slice, with a faint directional mute on the contexts with no label and the embedding table held off $e_1$. Its focus gives the whole mask to the state that leans most along $\pm e_1$ over the positions and slices of a context, and a share of it to the others.
 
-Here the focus scores each state by the size $s$ of the gradient of the task loss arriving at it. Each step first runs a plain backward pass for these gradients, then gives a state the mask strength $(s / s_{\mathrm{lead}})^{1/\tau}$, where $s_{\mathrm{lead}}$ is the largest size over the positions and slices of its context. $\tau$ eases from 1 to 0.1 by epoch 100, as in the base. Only the gradient off $e_1$ is masked, and no gradient is scaled up. The extra pass costs about 40% more per step. Each slice can also be normalized on its own, inside the one backward pass that the update mask already makes, at no extra cost; that form was not run.
+Here the focus scores each state by the size $s$ of the whole gradient of the task loss arriving at it, all its components, not only the one along $e_1$. Each step first runs a plain backward pass for these gradients, then gives a state the mask strength $(s / s_{\mathrm{lead}})^{1/\tau}$, where $s_{\mathrm{lead}}$ is the largest size over the positions and slices of its context. $\tau$ eases from 1 to 0.1 by epoch 100, as in the base. Only the gradient off $e_1$ is masked, and no gradient is scaled up. The extra pass costs about 40% more per step. Each slice can also be normalized on its own, inside the one backward pass that the update mask already makes, at no extra cost; that form was not run.
 
 Everything else, seeds included, is the base condition. Checkpoints were kept along training, and the base runs kept them too, so the gradient focus could be measured on them without training.
 
