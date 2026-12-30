@@ -509,7 +509,7 @@ _size_sites_alt = (
 _size_curves_alt = (
     "A grid of line charts over 400 epochs, two columns: the |α| focus and the size focus. In both, difference"
     " is learned about as fast as the controls, reaching about 0.7, and the other ops reach about 0.55. With the"
-    " |α| focus the edited difference curve stays near zero from epoch 20; with the size focus it sits at about"
+    " |α| focus the edited difference curve stays near zero from epoch 20; with the size focus it is at about"
     " 0.3 to 0.45, below the trained curve. The mean mask strength over states under the size focus is about"
     " 0.1 at epoch 32 and 0.03 after. Underneath, identical schedules in both: mask strength ramping from 0 to 1 by"
     " epoch 40,"
