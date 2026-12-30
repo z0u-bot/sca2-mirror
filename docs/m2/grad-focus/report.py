@@ -56,7 +56,7 @@ SHOWN = {
     ex.BASE: "focus on |α| (base)",
     GRAD: "focus on the gradient",
     ex.SHARE_BASE: "focus on |α|, slice by slice (base)",
-    SHARE: "focus on the gradient share along $e_1$",
+    SHARE: "focus on the gradient share along e₁",
 }
 
 _BASE = {
@@ -315,7 +315,7 @@ _share_alt = (
 
 _share_caption = """
     **Where the share focus puts the whole mask, over training.** Left: the focus measured on the checkpoints of the
-    four base runs, which trained with the slice-by-slice |α| focus. Right: the runs trained with the share focus.
+    four base runs (seeds 900 to 903), which trained with the slice-by-slice |α| focus. Right: the runs trained with the share focus.
     This focus has a leader at each slice. Top row: the share of (context, slice) pairs whose leader is at each role.
     Bottom row: at each slice, the share of contexts whose leader is at an answer. The thick line is the median over
     runs, the hairlines are the runs.
@@ -332,11 +332,11 @@ It runs in the cheap form, which picks a leader (the state that gets the whole m
 
 The edit removed most of `difference`, a little less than with the base focus at the same seeds. In the run with seed 900 it also took 0.03 from another op, past the criterion; the other run took nothing. Both runs learned `difference` and the other ops about as well as the base.
 
-Early on, the leaders are spread over every role. From epoch 16 or 32 they gather at the answers, both in training and when the focus is measured on the base checkpoints. On the base checkpoints they stay there (slice 3 arrives last); in training they drift partly off the answers after epoch 64, toward the operands and `=`, most at slice 3.
+The figure shows which role the leader is at, over training. Early on, the leaders are spread over every role. From epoch 16 or 32 they gather at the answers, both in training and when the focus is measured on the base checkpoints. On the base checkpoints they stay there (slice 3 arrives last); in training they drift partly off the answers after epoch 64, toward the operands and `=`, most at slice 3.
 
 {placement_draw(share_placement_data(), _share_alt, _share_caption, "grad-focus-share-placement")}
 
-So by direction, the gradient points to roughly the states the $|\\alpha|$ focus picks, without first needing a lean along $e_1$. But by epoch 32 the base runs already had a lean, so the measurement on their checkpoints may partly follow it. Two runs are few, and the gap in removal is small beside the spread between seeds.
+So by direction, the gradient points to roughly the states the $|\\alpha|$ focus picks, without first needing a lean along $e_1$. But by epoch 32 the base runs already had a lean, so the measurement on their checkpoints may partly follow it. Two runs are few, and the difference in removal is small beside the spread between seeds.
 """
 
 # %%
