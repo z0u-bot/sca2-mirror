@@ -10,10 +10,12 @@ r"""
 
 /// tip |
 <!-- lede -->
-We tried focusing the update mask by the size of the task gradient at each state, in place of how far the state leans along $e_1$. In both runs, the focus put the whole mask on an `=` state at every checkpoint. That state was mostly at slice 1, and mostly in the first example. Little of the op went onto $e_1$: the edit removed a fifth to a third of `difference`, where the base removes most of it. Spill stayed near zero, and the model learned about as well as with the base focus. These two runs don't say which of three things accounts for the low removal: the position, the slice, or masking only one state per context.
+We focused the update mask by the size of the task gradient at each state, in place of how far the state leans along $e_1$. In both runs the focus put the whole mask on an `=` state at every checkpoint, mostly at slice 1 and mostly in the first example.
+
+Little of the op went onto $e_1$: the edit removed a fifth to a third of `difference`, where the base removes most of it. Spill stayed near zero, and the model learned about as well as with the base focus. Two runs don't say which of three things accounts for the low removal: the position, the slice, or masking only one state per context.
 ///
 
-The best mask so far comes from the [update-mask experiment](/docs/m2/update-mask/report.py). It decides where to act on a labelled `difference` context from how far each state already lies along $e_1$. Here the same mask takes its focus from the gradient instead: the state with the largest task gradient gets the whole mask. This focus needs no existing lean to start from. We hoped it would find the states the answer depends on.
+The best mask so far, from the [update-mask experiment](/docs/m2/update-mask/report.py), decides where to act on a labelled `difference` context from how far each state already lies along $e_1$. Here the state with the largest task gradient gets the whole mask instead. This focus needs no existing lean to start from, and we hoped it would find the states the answer depends on.
 """
 
 # %%
@@ -224,23 +226,23 @@ _placement_alt = (
 f"""
 ## Results
 
-The gradient focus ran at seeds 900 and 901. The table compares the two runs with the base runs at the same seeds, and with plain training.
-
 {end_table(_table_caption)}
 
-The model learned every op about as well as with the base focus, and the edit took nothing from the other ops. It took some of `difference`: a fifth to a third net of the edit along other axes, and under half before that. That is more than on plain training, where the edit removes nothing, but far less than with the base focus.
+The model learned every op about as well as with the base focus, and the edit took nothing from the other ops. From `difference` it took a fifth to a third net of the edit along other axes (under half before that): more than on plain training, far less than with the base focus.
 
-At the end of training, the `difference` states lie less than a tenth of the way along $e_1$ at every slice. In the base runs they reach about a quarter at slice 2. Two seeds are few, but the gap from the base is wide and both runs agree, so we did not run the other two.
-
-The figure shows where the focus put the whole mask.
+At the end of training, the `difference` states lie less than a tenth of the way along $e_1$ at every slice, against about a quarter at slice 2 in the base runs. Two seeds are few, but the gap from the base is wide and both runs agree, so we did not run the other two.
 
 {placement_draw(placement_data(), _placement_alt)}
 
-From epoch 4 on, the largest gradient in nearly every context is at an `=` state. This holds both in training and when the same focus is measured on the base checkpoints. The state at `=` predicts the answer, which is presumably the most uncertain prediction in the context. The gradient there falls from the first example to the query. The `=` of the first example, where the op is hardest to infer, leads in over two in five contexts.
+From epoch 4 on, the largest gradient in nearly every context is at an `=` state, both in training and when the same focus is measured on the base checkpoints. The state at `=` predicts the answer, presumably the most uncertain prediction in the context.
 
-Over slices, the two columns differ. On the base checkpoints, the leader moves from slice 1 to slices 2 and 3 as training goes on. Under the gradient focus, it stays mostly at slice 1. Under the update mask, a mask at slice 1 holds back only the first block, so the later blocks were free to write the op off the axis. That fits the low removal, though these runs do not test it.
+The gradient at `=` falls from the first example to the query. The `=` of the first example, where the op is hardest to infer, leads in over two in five contexts.
 
-In the [masking scout](/docs/m2/masking-scout/report.py), a mask placed by an oracle at every `=` state removed about two-thirds of `difference`. So `=` alone does not explain how little was removed here. But that oracle differed in other ways. It masked every `=` state at slices 1 to 3 at full strength, where the gradient focus at its sharpest masks one state per context. It also acted on the backprop, with no mute and no clean embedding table.
+Over slices the two columns differ: on the base checkpoints the leader moves from slice 1 to slices 2 and 3 as training goes on, while under the gradient focus it stays mostly at slice 1. Under the update mask, a mask at slice 1 holds back only the first block, so the later blocks were free to write the op off the axis. That fits the low removal, though these runs do not test it.
+
+In the [masking scout](/docs/m2/masking-scout/report.py), a mask placed by an oracle at every `=` state removed about two-thirds of `difference`, so `=` alone does not explain how little was removed here.
+
+That oracle differed in other ways, though. It masked every `=` state at slices 1 to 3 at full strength, where the gradient focus at its sharpest masks one state per context. It also acted on the backprop, with no mute and no clean embedding table.
 
 In this task, the size of the plain task gradient seems to follow how hard each prediction is. It was a poor guide to where the mask should act.
 """
@@ -250,13 +252,15 @@ In this task, the size of the plain task gradient seems to follow how hard each 
 r"""
 ## Method
 
-The base is the `upd-mute-r2` condition. Half of the `difference` contexts have a label, and on those the mask covers slices 1 to 3. It acts on the update of the block that writes each slice. The contexts with no label get a faint directional mute, and the embedding table is held off $e_1$. Within a context, the focus gives the whole mask to the state that leans most along $\pm e_1$ (over all positions and slices), and a share of it to the others.
+The base is the `upd-mute-r2` condition. Half of the `difference` contexts have a label; on those the mask covers slices 1 to 3 and acts on the update of the block that writes each slice. Unlabelled contexts get a faint directional mute, and the embedding table is held off $e_1$.
 
-Here the focus scores each state by the size $s$ of the task-loss gradient arriving at it. This counts every component of the gradient, including the one along $e_1$. Each step first runs a plain backward pass to get these gradients. It then gives each state the mask strength $(s / s_{\mathrm{lead}})^{1/\tau}$, where $s_{\mathrm{lead}}$ is the largest size over the positions and slices of its context. $\tau$ eases from 1 to 0.1 by epoch 100, as in the base. Only the gradient off $e_1$ is masked, and no gradient is scaled up. The extra pass costs about 40% more per step.
+Within a context, the base focus gives the whole mask to the state that leans most along $\pm e_1$ (over all positions and slices), and a share of it to the others. Here the focus instead scores each state by the size $s$ of the task-loss gradient arriving at it, every component counted, including the one along $e_1$.
 
-A cheaper form would normalize each slice on its own. That fits inside the one backward pass the update mask already makes, at no extra cost, but we did not run it.
+Each step first runs a plain backward pass to get these gradients, then gives each state the mask strength $(s / s_{\mathrm{lead}})^{1/\tau}$, where $s_{\mathrm{lead}}$ is the largest size over the positions and slices of its context. $\tau$ eases from 1 to 0.1 by epoch 100, as in the base (a lower $\tau$ concentrates the mask on the leader).
 
-Everything else, seeds included, is the base condition. Checkpoints were kept along training, and the base runs kept them too, so the gradient focus could be measured on them without training.
+Only the gradient off $e_1$ is masked, and no gradient is scaled up. The extra pass costs about 40% more per step. A cheaper form, which we did not run, would normalize each slice on its own; that fits inside the one backward pass the update mask already makes.
+
+Everything else, seeds included, is the base condition. Both conditions kept checkpoints along training, so the gradient focus could also be measured on the base runs without training.
 
 ## References
 
