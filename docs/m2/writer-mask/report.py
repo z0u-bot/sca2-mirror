@@ -344,7 +344,7 @@ def forms_draw() -> str:
             places as in the diagram above: readers (r), writers (w), and the normalize-and-step boxes. A filled
             box takes the masked gradient; an outlined one learns from the plain gradient. A mark shows where a
             mask acts, and the line under the row runs back from it to the boxes it reaches (red for the pull mask
-            and the mute, blue for the reader mask). The first form carries the masked gradient on into the
+            and the mute, blue for the reader mask). In the first form the masked gradient goes on into the
             blocks before.
         """,
     )
