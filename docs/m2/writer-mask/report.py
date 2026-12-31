@@ -644,20 +644,20 @@ def curves_draw(data: dict, name: str, alt_text: str, title: str = "on the whole
 
 def end_table(labels: list[str], caption: str) -> str:
     """One row per condition: median over the seeds, with the range."""
-    head = ["condition", "`diff`", "removal ↑", "raw removal", "other axes", "task", "task, edited", "spill ↓"]
+    head = ["condition", "`diff`", "removal ↑", "raw removal", "task", "task, edited", "spill ↓"]
     kinds = list(dict.fromkeys(RUNS[lab]["kind"] for lab in labels))
     rows = [
         [
             f"{SHOWN[kind]} ({sum(RUNS[lab]['kind'] == kind for lab in labels)} runs)",
             *(
                 spread([G[lab][k] for lab in labels if RUNS[lab]["kind"] == kind])
-                for k in ("difference", "removal", "raw removal", "baseline", "task", "task, edited", "spill")
+                for k in ("difference", "removal", "raw removal", "task", "task, edited", "spill")
             ),
         ]
         for kind in kinds
     ]
     if len(CONTROL_CLEAN):
-        rows.insert(0, [f"control ({len(CONTROL_CLEAN)} runs)", spread(CONTROL_CLEAN[:, D]), "", "", "", spread(CONTROL_CLEAN[:, OTHER].mean(axis=1)), "", ""])  # fmt: skip
+        rows.insert(0, [f"control ({len(CONTROL_CLEAN)} runs)", spread(CONTROL_CLEAN[:, D]), "", "", spread(CONTROL_CLEAN[:, OTHER].mean(axis=1)), "", ""])  # fmt: skip
     return table_html(head, rows, caption)
 
 
@@ -735,8 +735,8 @@ def sites_draw(data: dict, alt_text: str, name: str) -> str:
 
 _table_caption = f"""
     **Each condition at the end of training, on the whole held-out set.** Removal is net of the same edit along
-    other axes; raw removal is not, and "other axes" is how much of `difference` that edit along other axes takes
-    (the median over the axes). Task is the mean expected match over the other six ops, as trained and under
+    other axes (the median over the axes); raw removal is not, so in each run the gap between the two is what
+    the edit along other axes takes. Task is the mean expected match over the other six ops, as trained and under
     the edit. {spread_key("runs")}
 """
 
