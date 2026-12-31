@@ -709,7 +709,7 @@ So in these runs, a strong mask early and a very weak one late did as well as th
 f"""
 ## A lower peak (E4)
 
-Whenever a run had a strong mask, the other ops suffered while it was strong. In E3 they dipped between epochs 40 and 90; under the share focus and the flat mask at full strength, they learned more slowly. So we tried two masks that never go above 0.3:
+A strong mask seemed to slow learning while it was strong. In E3 the other ops dipped between epochs 40 and 90, and under the share focus and the flat mask at full strength, learning was slower. So we tried two masks that never go above 0.3:
 
 1. The flat mask of E3 with a lower peak. It rises to 0.3 by epoch 40, then eases to 0.05 by epoch 128.
 2. The share focus with its peak held at 0.3 for the whole run, in place of 1. The focus gives most states less than the peak, so its mean over states is lower still: about 0.1 late in training.
