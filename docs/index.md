@@ -810,6 +810,14 @@ D2.3 starts from the low runs of D2.2: under a fixed label draw, a few runs in e
 
     <!-- mini:figures ./m2/update-mask/report.py -->
 
+- [A gradient focus for the update mask](./m2/grad-focus/report.py)
+
+    The update mask with its focus set by the size of the task gradient at each state, in place of the lean along e₁. The focus put the whole mask on an `=` state in nearly every context, mostly at slice 1, and the edit removed only a fifth to a third of the op, with no spill and no cost to learning.
+
+    <span class="tags">`exploratory` `in-context` `labels`</span>
+
+    <!-- mini:figures ./m2/grad-focus/report.py -->
+
 - [Update masks on the writers and readers of each block](./m2/writer-mask/report.py)
 
     The block-local backprop mask and its mute of the update-mask experiment, limited to the output projections of each block, with the readers learning from the plain gradient. The op still went onto e₁ at the answers and spill stayed within the D2.2 criterion in four runs of four, with a little less removal than with the whole block masked.
