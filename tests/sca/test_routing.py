@@ -716,6 +716,38 @@ def test_a_block_local_mask_stops_only_the_block_that_writes_its_slice():
     assert all(jnp.all(a == 0) for a in jax.tree.leaves(eqx.filter(blocks(backprop)[0], eqx.is_inexact_array)))
 
 
+def _writer_grads_of(m, x, masks):
+    def loss(p):
+        _, logits = stream_and_logits_routed(p, x, masks, None, True, True)
+        return jnp.sum(logits**2)
+
+    return eqx.filter_grad(loss)(m)
+
+
+def test_a_writer_mask_reaches_only_the_writers():
+    m = model()
+    x = jr.randint(jr.key(1), (2, 12), 4, 30)
+    ones = jnp.ones((len(m.transformer.blocks) + 1, 2, 12, model_config().n_embd))
+    masks = ones.at[2].multiply(0.3).at[3].set(0.0)
+    states, logits = stream_and_logits_routed(m, x, masks, None, True, True)
+    assert jnp.array_equal(states, m.residual_stream(x))
+    writers, local, plain = _writer_grads_of(m, x, masks), _grads_of(m, x, masks, True), _grads_of(m, x, ones, False)
+    for b in range(len(m.transformer.blocks)):
+        w, lo, pl = (g.transformer.blocks[b] for g in (writers, local, plain))
+        # The output projections learn as under the whole-block mask; everything else in the block as with no mask.
+        for get in (lambda k: k.attn.proj.weight, lambda k: k.mlp.proj.weight):
+            np.testing.assert_allclose(get(w), get(lo), atol=1e-5)
+        for get in (lambda k: k.attn.qkv.weight, lambda k: k.mlp.fc.weight):
+            np.testing.assert_allclose(get(w), get(pl), atol=1e-5)
+    assert jnp.all(writers.transformer.blocks[2].mlp.proj.weight == 0)
+    assert not jnp.all(writers.transformer.blocks[2].mlp.fc.weight == 0)
+
+
+def test_writers_only_needs_block_local():
+    with pytest.raises(ValueError):
+        make_routed_train_step(optax.adam(1e-3), RouteSpec(writers_only=True), 4)
+
+
 # --- Weight masks and batches split by label --------------------------------------------------------------------------
 
 
@@ -829,6 +861,16 @@ SPLIT_SPECS = {
     "writers and readers": RouteSpec(
         tau=0.1, slice_tau=0.1, push_outward=True, push_unlabelled=True, writer_update=True, reader_update=True
     ),  # fmt: skip
+    "writers after their step, weighted readers": RouteSpec(
+        tau=0.1,
+        slice_tau=0.1,
+        push_outward=True,
+        push_unlabelled=True,
+        writer_update=True,
+        writer_step=True,
+        reader_update=True,
+        reader_weighted=True,
+    ),  # fmt: skip
     "update mute": RouteSpec(update_mute=True, push_unlabelled=True),
     "reader mask": RouteSpec(reader_mask=True),
     "block-local, outward push": RouteSpec(
@@ -916,3 +958,56 @@ def test_train_routed_runs_on_batches_split_by_label(data_dir, tmp_path):
     _, metrics, traj = run(data_dir, tmp_path / "run", spec, crop="whole", split_rows=3, split_slot=12)
     assert len(metrics) == 6 and np.isfinite(traj["val_loss"]).all()
     assert len(traj["split_lines"]) == 6 and traj["split_lines"].sum() > 0 and traj["split_waited"].sum() > 0
+
+
+def test_weighted_reader_masks_take_the_mask_of_the_slice_they_read():
+    from sca.routing import stream_and_logits_weight_masked
+
+    m = model()
+    x = jr.randint(jr.key(1), (2, 12), 4, 30)
+    L1, C = len(m.transformer.blocks) + 1, model_config().n_embd
+    ones = jnp.ones((L1, 2, 12, C))
+
+    def grads(masks):
+        def loss(p):
+            _, logits = stream_and_logits_weight_masked(p, x, None, None, None, (1, 2), (0,), masks)
+            return jnp.sum(logits**2)
+
+        return eqx.filter_grad(loss)(m)
+
+    plain, full = grads(ones), grads(ones.at[1].set(ones[1] * 0.0).at[1, ..., 0].set(1.0))
+    blocks = lambda g: g.transformer.blocks  # noqa: E731
+    leaves_close(blocks(full)[2], blocks(plain)[2], atol=1e-5)  # block 2 reads slice 2, left whole
+    q = blocks(full)[1].attn.qkv.weight
+    assert jnp.all(q[:, 1:] == 0) and not jnp.all(q[:, 0] == 0)  # block 1 learns only from e₁ of its input
+    np.testing.assert_allclose(blocks(full)[1].attn.proj.weight, blocks(plain)[1].attn.proj.weight, atol=1e-5)
+
+
+def test_reader_weighted_needs_reader_update():
+    with pytest.raises(ValueError):
+        make_routed_train_step(optax.adam(1e-3), RouteSpec(reader_weighted=True), 4)
+
+
+def test_a_writer_masked_after_its_step_matches_the_block_local_writer_mask_on_the_mlp():
+    from sca.routing import stream_and_logits_weight_masked
+
+    m = model()
+    x = jr.randint(jr.key(1), (2, 12), 4, 30)
+    L1, C = len(m.transformer.blocks) + 1, model_config().n_embd
+    ones = jnp.ones((L1, 2, 12, C))
+    masks = ones * jr.uniform(jr.key(2), ones.shape)
+    outward = ones * 0.3
+
+    def grads(f):
+        return eqx.filter_grad(lambda p: jnp.sum(f(p)[1] ** 2))(m)
+
+    states, _ = stream_and_logits_weight_masked(m, x, masks, outward, None, (), (0,), None, True)
+    assert jnp.allclose(states, m.residual_stream(x), atol=1e-6)
+    step = grads(lambda p: stream_and_logits_weight_masked(p, x, masks, outward, None, (), (0,), None, True))
+    local = grads(lambda p: stream_and_logits_routed(p, x, masks, outward, True, True))
+    plain = grads(lambda p: stream_and_logits_routed(p, x, ones, None))
+    for b in range(L1 - 1):
+        s, lo, pl = (g.transformer.blocks[b] for g in (step, local, plain))
+        np.testing.assert_allclose(s.mlp.proj.weight, lo.mlp.proj.weight, rtol=1e-4, atol=1e-6)
+        np.testing.assert_allclose(s.mlp.fc.weight, pl.mlp.fc.weight, rtol=1e-4, atol=1e-6)
+        np.testing.assert_allclose(s.attn.qkv.weight, pl.attn.qkv.weight, rtol=1e-4, atol=1e-6)
