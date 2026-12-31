@@ -33,7 +33,7 @@ Under the share focus, the edit removed 0.69 and 0.81 of `difference`, against 0
 
 We also tried the same mask with no focus, at two fixed strengths: full strength, and 0.3, which is about the mean strength the share focus gives a state. At full strength the model learned slowly, and an edit along any axis removed most of `difference`. At 0.3 it learned as fast as the focused runs. But one run spilled 0.24, and the other kept little removal once we subtracted what edits along other axes also removed. So compared with a flat mask held at one strength, the focus seems to matter most for how selective the edit is.
 
-A flat mask can also change strength over training, though. One that was strong early and eased to 0.05 by epoch 128 removed 0.89 and 0.84 with no spill (E3), about as well as any focus here. So the schedule of mask strength may matter as much as where the mask acts, and a good schedule seems to need no focus at all.
+A flat mask can also change strength over training, though. One that was strong early and eased to 0.05 by epoch 128 removed 0.89 and 0.84 with no spill (E3), about as well as any focus here. So the schedule of mask strength may matter as much as where the mask acts, and in these two runs that schedule needed no focus.
 """
 
 # %%
