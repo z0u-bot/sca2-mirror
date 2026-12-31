@@ -10,7 +10,7 @@ r"""
 
 /// tip |
 <!-- lede -->
-We chose where the update mask acts from the task gradient at each state, rather than from how far the state leans along $e_1$. Focused on the size of the gradient, the mask went to an `=` state, and little of the op went onto $e_1$. Focused on the share of the gradient along $e_1$, it went mostly to the answers, and the edit removed most of the op, a little less than with the base focus.
+We chose where the update mask acts from the task gradient at each state, rather than from how far the state leans along $e_1$. Focused on the size of the gradient, the mask went to an `=` state, and little of the op went onto $e_1$. Focused on the share of the gradient along $e_1$, it went mostly to the answers, and the edit removed most of the op, a little less than with the base focus. With no focus at all, a flat mask that was strong early and eased to 0.05 did as well as the best focus.
 ///
 
 The best mask so far, from the [update-mask experiment](/docs/m2/update-mask/report.py), picks where to act on a labelled `difference` context by how far each state already lies along $e_1$. The task gradient needs no existing lean to start from, and we hoped it would find the states the answer depends on.
@@ -31,7 +31,7 @@ Under the size focus, the mask went to an `=` state at every checkpoint in both 
 
 Under the share focus, the edit removed 0.69 and 0.81 of `difference`, against 0.82 and 0.88 for its base at the same seeds. One of the two runs spilled past the D2.2 criterion.
 
-We also tried the same mask with no focus, at two strengths. The first was full strength. The second was 0.3, about the mean strength the share focus gives a state. At full strength the model learned slowly, and an edit along any axis removed most of `difference`. At 0.3 it learned as fast as the focused runs. But one run spilled 0.24, and the other kept little removal once the edits along other axes were netted out. So the focus seems to matter most for how selective the edit is. The share focus also needs no lean along $e_1$ to start from, so more seeds may be worth running.
+We also tried the same mask with no focus, at two strengths. The first was full strength. The second was 0.3, about the mean strength the share focus gives a state. At full strength the model learned slowly, and an edit along any axis removed most of `difference`. At 0.3 it learned as fast as the focused runs. But one run spilled 0.24, and the other kept little removal once the edits along other axes were netted out. So against a flat mask held at one strength, the focus seems to matter most for how selective the edit is. But a flat mask that was strong early and eased to 0.05 by epoch 128 removed 0.89 and 0.84 with no spill (E3), about as well as any focus here. So the schedule of mask strength may matter as much as where the mask acts, and it needs no focus at all.
 """
 
 # %%
@@ -66,6 +66,7 @@ OPS: tuple[str, ...] = tuple(ex.OP_NAMES)
 D = OPS.index(ex.ANCHORED_OP)
 OTHER = [o for o in range(len(OPS)) if o != D]
 GRAD, SHARE, FLAT, FLAT03 = "grad-mute-r2", "share-each-mute-r2", "flat-mute-r2", "flat-mute-03-r2"
+DECAY03, DECAY005 = "flat-decay-03-r2", "flat-decay-005-r2"
 SHOWN = {
     ex.BASE: "focus on |α| (base)",
     GRAD: "focus on the gradient size",
@@ -73,6 +74,8 @@ SHOWN = {
     SHARE: "focus on the gradient share along e₁",
     FLAT: "no focus (flat mask)",
     FLAT03: "flat mask at 0.3",
+    DECAY03: "flat mask, 0.75 easing to 0.3",
+    DECAY005: "flat mask, 0.75 easing to 0.05",
 }
 
 _BASE = {
@@ -101,6 +104,7 @@ def of_condition(kind: str) -> list[str]:
 BASE_RUNS, GRAD_RUNS = of_condition(ex.BASE), of_condition(GRAD)
 SHARE_BASE_RUNS, SHARE_RUNS, FLAT_RUNS = of_condition(ex.SHARE_BASE), of_condition(SHARE), of_condition(FLAT)
 FLAT03_RUNS = of_condition(FLAT03)
+DECAY_RUNS = of_condition(DECAY03) + of_condition(DECAY005)
 SEEDS = sorted({RUNS[lab]["model_seed"] for lab in GRAD_RUNS})
 
 
@@ -613,7 +617,7 @@ To see how much the focus does, we also trained the base with no focus at all. T
 
 Both unfocused runs learned every op more slowly and ended lower: `difference` near 0.6, where the focused runs reach about 0.7. The $e_1$ edit took nearly all of `difference`. But an edit along any other axis took two-thirds or more of it too, along with much of the other ops. So once the edits along other axes are netted out, little removal is left (third row of the table). The spill came out negative, which means the $e_1$ edit cost the other ops less than a typical axis did. The masking scout found the same fragility with its fixed masks over whole contexts (E2 of the masking scout). So at full strength the flat mask costs learning and leaves the model fragile.
 
-At 0.3, both flat runs learned every op as fast as the controls, and the $e_1$ edit took all of `difference`. But the edit along other axes took a third of it in one run and over two-thirds in the other, so net removal was 0.68 and 0.29. The run with seed 900 spilled 0.24. In the next figure, the edited curve for the other ops parts from the trained one after epoch 200 in both runs, and falls furthest at seed 900. With the share focus, the edited curve stays close to the trained one throughout. So with the amount of mask matched, the focus still seems to make the edit more selective, though two runs per condition are few.
+At 0.3, both flat runs learned every op as fast as the controls, and the $e_1$ edit took all of `difference`. But the edit along other axes took a third of it in one run and over two-thirds in the other, so net removal was 0.68 and 0.29. The run with seed 900 spilled 0.24. In the next figure, the edited curve for the other ops parts from the trained one after epoch 200 in both runs, and falls furthest at seed 900. With the share focus, the edited curve stays close to the trained one throughout. So with the amount of mask matched and held, the focus still seems to make the edit more selective, though two runs per condition are few. E3 matches the schedule as well.
 
 {curves_draw(curves_data(at_seeds(SHARE_BASE_RUNS) + SHARE_RUNS + FLAT_RUNS + FLAT03_RUNS), "share", _share_curves_alt)}
 
@@ -628,6 +632,48 @@ The next figure shows which role the leader is at, over training. Early on, the 
 {placement_draw(share_placement_data(), _share_alt, _share_caption, "grad-focus-share-placement")}
 
 So by direction, the gradient points to roughly the states the $|\\alpha|$ focus picks, without first needing a lean along $e_1$. But by epoch 32 the base runs already had a lean, so the measurement on their checkpoints may partly follow it. Two runs are few, and the difference in removal is small beside the spread between seeds.
+"""
+
+# %%
+
+_decay_curves_alt = (
+    "A grid of line charts over 400 epochs, four columns: the share focus, the flat mask at 0.3, and the flat masks"
+    " easing from 0.75 to 0.3 and to 0.05. Difference is learned about as fast as the controls in every column and"
+    " falls to near zero under the edit. The other ops reach about 0.53 everywhere. Under the edit they drop away after"
+    " epoch 200 with the flat mask at 0.3, to about 0.3 in one run; they end 0.05 to 0.1 below the trained curve when"
+    " easing to 0.3; and when easing to 0.05 they follow the trained curve from epoch 100 to the end, after a dip"
+    " between epochs 40 and 90 that both easing masks share. Underneath, the mask strength: the share focus ramps to 1"
+    " with its mean over states near 0.75 at epoch 32 and 0.3 later; the flat mask at 0.3 is constant after its ramp;"
+    " the easing masks rise to 0.75 by epoch 40 and fall to 0.3 or 0.05 by epoch 128. Only the share focus has a τ."
+    " The mute weights are constant in every column."
+)
+_decay_sites_alt = (
+    "Line charts by position, one row per slice (4 at the top), four columns: the share focus, the flat mask at 0.3,"
+    " and the flat masks easing to 0.3 and to 0.05. With the mask easing to 0.05, difference peaks only at the answers,"
+    " at about 0.3 (0.42 at the query) at slice 2 and about 0.15 to 0.2 at slice 3, with little at slices 1 and 4,"
+    " and the other ops stay near zero at every position. With the mask easing to 0.3, both difference and the other"
+    " ops also peak at the second operand of each equation, at about 0.2 at slices 2 to 4; the flat mask at 0.3 has a"
+    " smaller shoulder of the same kind."
+)
+
+f"""
+## A flat mask that eases off (E3)
+
+Under the share focus, the mean mask strength over the states of a labelled context rises to about 0.75 by epoch 32, while the focus is still broad, and falls to about 0.3 as it narrows (the dots in the E2 figure of training). So we gave the flat mask that curve: it ramps to 0.75 by epoch 40 and eases to 0.3 by epoch 128. A second condition eases further, to 0.05. Everything else is as in the flat masks of E2.
+
+{end_table(_table_caption, ((SHARE, SHARE_RUNS), (FLAT03, FLAT03_RUNS), (DECAY03, of_condition(DECAY03)), (DECAY005, of_condition(DECAY005))))}
+
+Easing to 0.05 gave the best result of the report. Both runs learned every op as the controls do, the edit removed 0.89 and 0.84 of `difference`, and spill was below zero in both. That is about what the $|\alpha|$ focus gives at these seeds, with no focus at all. Easing only to 0.3 removed 0.74 and 0.85, but both runs spilled past the criterion (0.05 and 0.08).
+
+The figure of training shows the difference late in the run. With the mask easing to 0.05, the edited curve for the other ops follows the trained one from about epoch 100 to the end. With 0.3 held, it falls away, most of all when the mask never rose above 0.3. Both easing masks cost the other ops a little under the edit between epochs 40 and 90, while the mask was strong, and the low one recovered from it.
+
+{curves_draw(curves_data(SHARE_RUNS + FLAT03_RUNS + DECAY_RUNS), "decay", _decay_curves_alt)}
+
+By position, the low ending leaves the cleanest shape in the report: `difference` along $e_1$ at the answers at slices 2 and 3 and nowhere else, and the other ops near zero. Ending at 0.3, the second operand of each equation also lies along $e_1$, about 0.2 for `difference` and the other ops alike.
+
+{sites_draw(sites_data(SHARE_RUNS + FLAT03_RUNS + DECAY_RUNS), _decay_sites_alt, "decay")}
+
+So in these runs, a strong mask early and a very weak one late did as well as the focus. That fits a reading in which the early mask places the op, and a strong mask later mostly draws other things onto $e_1$. Two runs per condition can't settle it, and we have not tried an ending below 0.05 or a different timing.
 """
 
 # %%
