@@ -80,6 +80,12 @@ CONDITIONS: dict[str, dict[str, Any]] = {
 }
 # The flat mask at about the strength the share focus gives each state on average by the end of training (about 0.3).
 CONDITIONS["flat-mute-03-r2"] = CONDITIONS["flat-mute-r2"] | {"route_scale": 0.3}
+# The flat mask on the curve of the mean strength the share focus gives a state: up to 0.75 by epoch 40, then easing
+# to 0.3 by epoch 128 (matched) or to 0.05 (low), and holding there. `mask_anneal` is (start, end, floor as a share of
+# the peak), set on the anchor schedule that the mask strength follows; no `hold`, which would keep the floor at 1.
+_FLAT_DECAY = {k: v for k, v in CONDITIONS["flat-mute-r2"].items() if k != "hold"} | {"route_scale": 0.75}
+CONDITIONS["flat-decay-03-r2"] = _FLAT_DECAY | {"mask_anneal": (40, 128, 0.3 / 0.75)}
+CONDITIONS["flat-decay-005-r2"] = _FLAT_DECAY | {"mask_anneal": (40, 128, 0.05 / 0.75)}
 BASE_OF = {"grad-mute-r2": BASE, "share-each-mute-r2": SHARE_BASE}
 
 STEPS: dict[str, tuple[tuple[str, int], ...]] = {
@@ -87,6 +93,7 @@ STEPS: dict[str, tuple[tuple[str, int], ...]] = {
     "share1": tuple(("share-each-mute-r2", s) for s in SEEDS[:2]),
     "flat1": tuple(("flat-mute-r2", s) for s in SEEDS[:2]),
     "flat03": tuple(("flat-mute-03-r2", s) for s in SEEDS[:2]),
+    "decay": tuple((c, s) for c in ("flat-decay-03-r2", "flat-decay-005-r2") for s in SEEDS[:2]),
 }
 
 PREFIX = "reports/m2/grad-focus"
@@ -106,7 +113,13 @@ def label_of(condition: str, seed: int, epochs: int = EPOCHS) -> str:
 def rows_of(meta, runs: tuple[tuple[str, int], ...], epochs: int) -> list[dict]:
     seeds = sorted({s for _, s in runs})
     base = {r["model_seed"]: r for r in fl.rows_of(meta, [(fl.DEFAULT_RATE, s) for s in seeds], None, epochs)}
-    return [base[s] | {"kind": c, "condition": CONDITIONS[c], "label": label_of(c, s, epochs)} for c, s in runs]
+    rows = [base[s] | {"kind": c, "condition": CONDITIONS[c], "label": label_of(c, s, epochs)} for c, s in runs]
+    for r in rows:
+        if "mask_anneal" in r["condition"]:
+            start, end, floor = r["condition"]["mask_anneal"]
+            r["anchor"] = r["anchor"] | {"anneal_start": start, "anneal_end": end, "floor": floor}
+            r["anti"] = r["anti"] | {"floor": 1.0}  # the mute holds, as under `hold`
+    return rows
 
 
 def _gradient_selection(model, tokens: np.ndarray, condition: dict, tau: float) -> dict:
@@ -301,7 +314,7 @@ def run(ctx: Ctx, runs: tuple[tuple[str, int], ...], epochs: int = EPOCHS, publi
 
 def smoke(ctx: Ctx) -> dict:
     """The gradient focus at one seed for eight epochs, scored but not published."""
-    return run(ctx, (("flat-mute-r2", SEEDS[0]),), epochs=8, publishes=False)
+    return run(ctx, (("flat-decay-03-r2", SEEDS[0]),), epochs=8, publishes=False)
 
 
 def upto(step: str) -> tuple[tuple[str, int], ...]:
@@ -309,7 +322,7 @@ def upto(step: str) -> tuple[tuple[str, int], ...]:
     return tuple(r for name in names[: names.index(step) + 1] for r in STEPS[name])
 
 
-STAGE = "flat03"
+STAGE = "smoke"
 """Which entry `main` runs: `smoke`, or a step of `STEPS`."""
 
 
