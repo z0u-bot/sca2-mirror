@@ -17,11 +17,11 @@ The unlearning test of gradient routing labels whole stories, but within a label
 | GR: ERA (§4.2.2) | story with a forest word | each token, by frequency | 0–100%, steps of 10% |
 | GR: virology (§4.2.3) | 20 chosen tokens | those tokens | all |
 | GR: gridworld (§4.3) | square reached, if overseen | whole episode | 0.1–100%[^plot] |
-| SGTM: Spanish (§4) | Spanish story | whole story | 0–100% unlabelled[^sgtm-rates] |
+| SGTM: Spanish (§4) | Spanish story | whole story | 0–100%[^sgtm-rates] |
 | SGTM: biology (§5) | classifier says biology | whole article | classifier's own |
 
 /// caption
-How each test in the two papers keys its mask. One row per test, with the section of its paper. A label rate is the share of the forget data that has a label.
+How each test in the two papers keys its mask. One row per test, with the section of its paper. Rates are the percent of forget data labelled, as defined under [Label rates](#label-rates-in-each-paper).
 ///
 
 <!-- No figure: the table holds text, not numbers to compare. -->
@@ -48,24 +48,24 @@ The gradient routing paper proposes absorption in its Discussion (§5): routing 
 
 It reports that the effect did not hold for DEMix, where the forget expert trains only on labelled data. Its evidence at low label rates:
 
-- TinyStories unlearning (Figure 7): ERA raised the forget loss more than data filtering at every nonzero proportion below 1. From 0.2 to 0.5 the rise is about 0.07 to 0.12, against 0.01 to 0.02 for filtering, with the confidence bands apart. At 0.1 it is small (about 0.02), and at full labels about 0.33 (all read off the plot).
+- TinyStories unlearning (Figure 7): ERA raised the forget loss more than data filtering at every label rate between 0% and 100%. From 20% to 50% labelled the rise is about 0.07 to 0.12, against 0.01 to 0.02 for filtering, with the confidence bands apart. At 10% it is small (about 0.02), and at 100% about 0.33 (all read off the plot).
 - Gridworld: the routed policy reached nontrivial return at 1% oversight, and at 5% it matched baselines given six times more.
 
 The SGTM paper adds three measurements on bilingual TinyStories:
 
-- Forget loss against the share of forget stories left unlabelled (Figure 3), at 0, 0.2, 0.5, 1, 2, 5, 10, 20, 50 and 100%. SGTM kept a forget loss near that of a perfect filter up to about 20% unlabelled, kept part of it at 50%, and none at 100% (read off the plot). Its gradient routing baseline fell off sooner, and data filtering much sooner. At 50% unlabelled that baseline kept almost nothing: a forget loss of about 1.1, against about 0.9 with no labels at all and 3.4 for SGTM.
-- Leakage (Figure 5): how many forget tokens a normally trained model would need to reach the same forget loss, as a share of the unlabelled forget tokens. For the 64M model it stays between 0.005 and 0.02 up to 40% unlabelled and rises to about 0.25 at 80% (read off the plot). Smaller models leak more.
-- The sweep over classifier errors (Appendix D, the forget-loss heatmap), which gives the forget loss of SGTM minus that of data filtering given the same labels, with 0, 5, 10, 20, 40, 60 and 80% of the forget stories unlabelled. With no false positives the gap is above 5 nats from 5% to 20% unlabelled, 3.69 at 40%, 0.61 at 60% and 0.15 at 80% (values printed in the figure). So most of the advantage over filtering is gone with 60% unlabelled, and nearly all of it at 80%.
+- Forget loss against label rate (Figure 3), at 100, 99.8, 99.5, 99, 98, 95, 90, 80, 50 and 0% labelled. SGTM kept a forget loss near that of a perfect filter down to about 80% labelled, kept part of it at 50%, and none at 0% (read off the plot). Its gradient routing baseline fell off sooner, and data filtering much sooner. At 50% labelled that baseline kept almost nothing: a forget loss of about 1.1, against about 0.9 with no labels at all and 3.4 for SGTM.
+- Leakage (Figure 5): how many forget tokens a normally trained model would need to reach the same forget loss, as a share of the unlabelled forget tokens. For the 64M model it stays between 0.005 and 0.02 down to 60% labelled and rises to about 0.25 at 20% (read off the plot). Smaller models leak more.
+- The sweep over classifier errors (Appendix D, the forget-loss heatmap), which gives the forget loss of SGTM minus that of data filtering given the same labels, with 100, 95, 90, 80, 60, 40 and 20% of the forget stories labelled. With no false positives the gap is above 5 nats from 95% to 80% labelled, 3.69 at 60%, 0.61 at 40% and 0.15 at 20% (values printed in the figure). So most of the advantage over filtering is gone at 40% labelled, and nearly all of it at 20%.
 
-It also shows that in a model trained with SGTM on perfect labels, held-out forget examples run with no mask have larger gradients on the set-aside parameters than held-out retain examples do (Figure 4b), which it takes as the mechanism. Its related work says that gradient routing and Redirection for Erasing Memory (REM), a post-training unlearning method for corrupted data, "demonstrate robustness to discovery rates as low as 50%".
+It also shows that in a model trained with SGTM on perfect labels, held-out forget examples run with no mask have larger gradients on the set-aside parameters than held-out retain examples do (Figure 4b), which it takes as the mechanism. Its related work says that gradient routing and Redirection for Erasing Memory (REM), a post-training unlearning method for corrupted data, "demonstrate robustness to discovery rates as low as 50%" (50% labelled).
 
-So neither paper shows absorption in a language model at a label rate as low as ours. The gridworld shows it at 1% oversight, but there the label covers a whole episode and the policy sees both the oversight flags and the square types.
+So neither paper shows absorption in a language model at a label rate as low as ours. The gridworld shows it at 1% overseen, but there the label covers a whole episode and the policy sees both the oversight flags and the square types.
 
-In the language tests, the lowest rates with a clear effect are a fifth to a half of the forget stories labelled for ERA, where the effect is small, and about half for SGTM.
+In the language tests, the lowest rates with a clear effect are 20% to 50% labelled for ERA, where the effect is small, and about 50% for SGTM.
 
-Our scout saw SGTM absorb at 1 label in 2, within the range of the paper. It also saw the backprop mask lose removal at 1 in 10 and 1 in 50. The SGTM paper did not try those rates: its lowest label rate short of none is 1 in 5 (80% unlabelled). The gradient routing paper tried 1 in 10 with story labels, but with its mask placed per token.
+Our scout saw SGTM absorb at 50% labelled, within the range of the paper. It also saw the backprop mask lose removal at 10% and 2% labelled. The SGTM paper did not try those rates: its lowest label rate short of none is 20%. The gradient routing paper tried 10% with story labels, but with its mask placed per token.
 
-The backprop mask losing removal at low label rates agrees with the SGTM paper, whose gradient routing baseline had lost nearly all of its removal with half of the forget stories unlabelled.
+The backprop mask losing removal at low label rates agrees with the SGTM paper, whose gradient routing baseline had lost nearly all of its removal with 50% of the forget stories labelled.
 
 <!-- REVIEW: the note said SGTM was tested at 50% and 100% unlabelled "and nothing between", and gave the lowest label rate with a clear effect in the language test as 20% to 50%. Appendix D of the SGTM paper sweeps the true positive rate over 0.2, 0.4, 0.6, 0.8, 0.9, 0.95 and 1, so 60% and 80% unlabelled were tried, and the advantage over filtering there is 0.61 and 0.15 nats. Verify: the forget-loss heatmap in Appendix D of the SGTM paper, column FPR = 0. That sweep holds the retain labels at 10% of the English stories, against 25% in Figure 3. -->
 
@@ -78,19 +78,19 @@ Both papers pay for routing with some loss on the retain data, and both report i
 
 ## Label rates in each paper
 
-Our label rate is the share of `difference` contexts that have a label; an unlabelled one gets no mask (the anchor's anti term still acts on it, as on every context). Both papers use the same idea for their forget labels, under other names:
+We write every rate as the percent of some data that is labelled: a label rate of 2% means 2% of `difference` contexts have a label. An unlabelled one gets no mask (the anchor's anti term still acts on it, as on every context). Retain labels get a rate of their own, as a percent of retain data. Our earlier reports wrote 1 in 2, 1 in 10 and 1 in 50; those are 50%, 10% and 2%. Both papers use the same idea under other names:
 
-- GR: ERA, "proportion of forget stories labeled". An unlabelled forget story is treated as retain, so it trains with no mask. Our 1 in 2 is 0.5 there, and 1 in 10 is 0.1, the lowest nonzero point.
-- GR: gridworld, the oversight level, the chance that each terminal square is under oversight. An episode is labelled when the square it ends on is. Oversight plays the part of our labels; the reward plays the part of our task loss. The policy also sees which squares are under oversight, which has no counterpart on our task. The paper sets it up that way on purpose, to model a learner that can tell when it is watched (§4.3): naive training learned to avoid the bad square under oversight and seek it without, and the routed policy did not.
-- SGTM: Spanish and biology, "% undiscovered", the share of forget data left unlabelled, or the false negative rate of a classifier. Our 1 in 2 is 50% undiscovered, 1 in 10 is 90% and 1 in 50 is 98%. The forget-loss sweep (Figure 3) goes from 50% straight to 100%; the leakage measure and the sweep over classifier errors (Appendix D) stop at 80%.
+- GR: ERA, "proportion of forget stories labeled". An unlabelled forget story is treated as retain, so it trains with no mask. The paper writes it as a fraction: 0.1 there is 10% labelled, its lowest nonzero point.
+- GR: gridworld, the oversight level, the chance that each terminal square is under oversight. An episode is labelled when the square it ends on is, so an oversight level of 10% labels about 10% of episodes. Oversight plays the part of our labels; the reward plays the part of our task loss. The policy also sees which squares are under oversight, which has no counterpart on our task. The paper sets it up that way on purpose, to model a learner that can tell when it is watched (§4.3): naive training learned to avoid the bad square under oversight and seek it without, and the routed policy did not.
+- SGTM: Spanish and biology, "% undiscovered", the share of forget data left unlabelled, or the false negative rate of a classifier. It counts the other way: label rate is 100% minus % undiscovered, so 90% undiscovered is 10% labelled and 98% is 2%. Appendix D writes it as the true positive rate, which equals the label rate. The forget-loss sweep (Figure 3) goes from 50% labelled straight to 0%; the leakage measure and the sweep over classifier errors (Appendix D) stop at 20%.
 
-SGTM has a second kind of label, on retain data: 25% of the English stories, and 10% of the non-biology articles. In its sweep over classifier errors (Appendix D), the data is split three ways. The forget set holds a share of the Spanish stories (true positives) plus a share of the English stories (false positives). The retain set is a fixed 10% of the English stories, all of them English. Everything else is unlabelled. So the paper tested wrong forget labels both ways, and the retain labels are never wrong.
+SGTM has a second kind of label, on retain data: 25% of the English stories labelled, and 10% of the non-biology articles. In its sweep over classifier errors (Appendix D), the data is split three ways. The forget set holds a share of the Spanish stories (true positives) plus a share of the English stories (false positives). The retain set is a fixed 10% of the English stories, all of them English. Everything else is unlabelled. So the paper tested wrong forget labels both ways, and the retain labels are never wrong.
 
 ## Changes to our documents
 
 - Mask keys: the masking scout said that the unlearning test of gradient routing and both tests of SGTM label whole documents and mask the whole document. That holds for SGTM. ERA labels whole stories but masks per token by frequency, a rule that would route little on our task, and not at the answers in particular.
-- Absorption: the scout saw SGTM absorb at 1 in 2, within the range of the paper. Neither paper shows absorption in a language model at a label rate as low as our 1 in 50.
-- Label rates: the plan said SGTM was tested with up to 40% of forget data unlabelled, and that 1 in 2 is near the edge of that range. Figure 3 measured 50% and 100% unlabelled, and Appendix D adds 60% and 80%; 1 in 2 is a rate the paper tried, where SGTM kept part of its removal. Our 1 in 10 and 1 in 50 lie past 80%, the last rate it tried short of no labels, where SGTM was barely ahead of filtering. The plan also said the paper sweeps only the forget labels, and that holds.
+- Absorption: the scout saw SGTM absorb at 50% labelled, within the range of the paper. Neither paper shows absorption in a language model at a label rate as low as our 2%.
+- Label rates: the plan said SGTM was tested down to 60% of forget data labelled, and that 50% is near the edge of that range. Figure 3 measured 50% and 0% labelled, and Appendix D adds 40% and 20%; 50% is a rate the paper tried, where SGTM kept part of its removal. Our 10% and 2% lie below 20%, the last rate it tried short of no labels, where SGTM was barely ahead of filtering. The plan also said the paper sweeps only the forget labels, and that holds.
 
 ## References
 
@@ -101,4 +101,4 @@ Shilov, Cloud et al. 2025
 :   [Beyond data filtering: knowledge localization for capability removal in LLMs](https://arxiv.org/abs/2512.05648). arXiv 2512.05648v1.
 
 [^plot]: Oversight rates read off the plot.
-[^sgtm-rates]: Figure 3 sweeps 0% to 100% of forget stories unlabelled; the sweep over classifier errors in Appendix D goes to 80%. Each story is one training example.
+[^sgtm-rates]: Figure 3 sweeps 100% down to 0% of forget stories labelled; the sweep over classifier errors in Appendix D goes down to 20%. Each story is one training example.
