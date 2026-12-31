@@ -735,8 +735,8 @@ def sites_draw(data: dict, alt_text: str, name: str) -> str:
 
 _table_caption = f"""
     **Each condition at the end of training, on the whole held-out set.** Removal is net of the same edit along
-    other axes (the median over the axes); raw removal is not, so in each run the gap between the two is what
-    the edit along other axes takes. Task is the mean expected match over the other six ops, as trained and under
+    other axes (the median over the axes); raw removal is not, so in each run the edit along other axes takes the
+    gap between the two. Task is the mean expected match over the other six ops, as trained and under
     the edit. {spread_key("runs")}
 """
 
