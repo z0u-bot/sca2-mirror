@@ -41,6 +41,17 @@ Use these terms consistently across all reports.
 
   A number taken from a run or a set of runs, together with the rule that produces it: "the removal measurement", "the three measurements ex-2.2.10 changed". Never "read" as a noun. It collides with the verb on the same line ("the read is read on `handover`") and with the reader's own reading, and the human finds it confusing. For "read on" or "read against" as verbs, prefer "scored on", "measured on", or "compared with".
 
+- label rate
+
+  The percent of some data that has a label: "a label rate of 2%", "2% labelled". Always count what is labelled, never what is left unlabelled, and say which data when it isn't the concept's (forget) data: "10% of retain data labelled". Write percent in prose, tables and axis titles; a fraction (0.02) is fine in code and configs. Older reports write 1 in 2, 1 in 10 and 1 in 50 (50%, 10%, 2%). Other papers' terms map like this:
+
+  | Paper's term | As a label rate |
+  | --- | --- |
+  | GR: "proportion of forget stories labeled" 0.1 | 10% |
+  | GR gridworld: oversight level 10% | about 10% (an episode is labelled when the square it ends on is overseen) |
+  | SGTM: 90% "undiscovered" | 10% (100% minus undiscovered) |
+  | SGTM Appendix D: true positive rate 0.8 | 80% |
+
 ## Indexing
 
 Math and prose counts from 1; code counts from 0. So the anchored direction is *the first axis* or e₁ in a report and `ANCHOR_AXIS = 0`. Slight preference for "the first basis vector" over "basis vector 1", etc.
