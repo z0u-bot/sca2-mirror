@@ -88,6 +88,8 @@ CONDITIONS["flat-decay-03-r2"] = _FLAT_DECAY | {"mask_anneal": (40, 128, 0.3 / 0
 CONDITIONS["flat-decay-005-r2"] = _FLAT_DECAY | {"mask_anneal": (40, 128, 0.05 / 0.75)}
 # The same easing with a lower peak: up to 0.3 by epoch 40, then to 0.05 by epoch 128.
 CONDITIONS["flat-low-005-r2"] = _FLAT_DECAY | {"route_scale": 0.3, "mask_anneal": (40, 128, 0.05 / 0.3)}
+# The share focus with its peak strength held at 0.3, in place of 1.
+CONDITIONS["share-each-03-r2"] = CONDITIONS["share-each-mute-r2"] | {"route_scale": 0.3}
 BASE_OF = {"grad-mute-r2": BASE, "share-each-mute-r2": SHARE_BASE}
 
 STEPS: dict[str, tuple[tuple[str, int], ...]] = {
@@ -96,7 +98,7 @@ STEPS: dict[str, tuple[tuple[str, int], ...]] = {
     "flat1": tuple(("flat-mute-r2", s) for s in SEEDS[:2]),
     "flat03": tuple(("flat-mute-03-r2", s) for s in SEEDS[:2]),
     "decay": tuple((c, s) for c in ("flat-decay-03-r2", "flat-decay-005-r2") for s in SEEDS[:2]),
-    "low": tuple(("flat-low-005-r2", s) for s in SEEDS[:2]),
+    "low": tuple((c, s) for c in ("flat-low-005-r2", "share-each-03-r2") for s in SEEDS[:2]),
 }
 
 PREFIX = "reports/m2/grad-focus"
