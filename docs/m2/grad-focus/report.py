@@ -10,7 +10,7 @@ r"""
 
 /// tip |
 <!-- lede -->
-We chose where the update mask acts by looking at the task gradient at each state, rather than at how far the state leans along $e_1$. When the focus used the size of the gradient, the mask went to an `=` state, and little of the op went onto $e_1$. When it used the share of the gradient along $e_1$, the mask went mostly to the answers. The edit then removed most of the op, a little less than with the base focus. A flat mask with no focus at all, strong early and eased to 0.05, did as well as the best focus.
+We chose where the update mask acts by looking at the task gradient at each state, rather than at how far the state leans along $e_1$. When the focus used the size of the gradient, the mask went to an `=` state, and little of the op went onto $e_1$. When it used the share of the gradient along $e_1$, the mask went mostly to the answers. The edit then removed most of the op, a little less than with the base focus. A flat mask with no focus at all, strong early and eased to 0.05, did in two runs as well as the best focus.
 ///
 
 The best mask so far, from the [update-mask experiment](/docs/m2/update-mask/report.py), picks where to act on a labelled `difference` context by how far each state already lies along $e_1$. The task gradient needs no existing lean to start from, and we hoped it would find the states the answer depends on.
@@ -665,7 +665,7 @@ Under the share focus, the mean mask strength over the states of a labelled cont
 
 {end_table(_table_caption, ((SHARE, SHARE_RUNS), (FLAT03, FLAT03_RUNS), (DECAY03, of_condition(DECAY03)), (DECAY005, of_condition(DECAY005))))}
 
-Easing to 0.05 gave the best result of the report. Both runs learned every op as the controls do, the edit removed 0.89 and 0.84 of `difference`, and spill was below zero in both. That is about what the $|\alpha|$ focus gives at these seeds, with no focus at all. Easing only to 0.3 removed 0.74 and 0.85, but both runs spilled past the criterion (0.05 and 0.08).
+Easing to 0.05 gave the best result of the report. Both runs learned every op as the controls do, the edit removed 0.89 and 0.84 of `difference`, and spill was below zero in both. That is about what the $|\\alpha|$ focus gives at these seeds, with no focus at all. Easing only to 0.3 removed 0.74 and 0.85, but both runs spilled past the criterion (0.05 and 0.08).
 
 The figure of training shows the difference late in the run. With the mask easing to 0.05, the edited curve for the other ops follows the trained one from about epoch 100 to the end. With 0.3 held, it falls away, most of all when the mask never rose above 0.3. Both easing masks cost the other ops a little under the edit between epochs 40 and 90, while the mask was strong, and the low one recovered from it.
 
@@ -695,7 +695,7 @@ The share focus scores each state by $|g_1| / \lVert g_{\perp} \rVert$, the size
 
 We also measured a focus on $|g_1|$ alone on the base checkpoints. Like the size, it led at the `=` states, so we did not train it.
 
-The weights are the same in every condition unless stated. The mask strength at the leading state ramps from near zero to 1 over the first 40 epochs, then stays at 1 to the end. The focus gives the other states less. The weaker flat mask ramps to 0.3 instead. The mute weights hold for the whole run: 0.02, 0.015, 0.01 and 0.005 on blocks 1 to 4. The figures of training show these schedules under the curves.
+The weights are the same in every condition unless stated. The mask strength at the leading state ramps from near zero to 1 over the first 40 epochs, then stays at 1 to the end. The focus gives the other states less. The weaker flat mask ramps to 0.3 instead. The easing flat masks of E3 ramp to 0.75 by epoch 40, then ease to 0.3 or 0.05 by epoch 128 and hold there. The mute weights hold for the whole run: 0.02, 0.015, 0.01 and 0.005 on blocks 1 to 4. The figures of training show these schedules under the curves.
 
 Everything else, seeds included, is the base condition of each focus. The base runs kept checkpoints along training, so each gradient focus could also be measured on the base runs without training.
 
