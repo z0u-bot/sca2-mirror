@@ -254,8 +254,12 @@ def draw_block(ax, fill=frozenset(), masks=(), labels=True, h=0.62) -> None:  # 
             ax.plot([x], [0], marker="o", ms=2.5, color=fg)
     # The blocks before and after.
     out = 0.75 if labels else 0.45
-    for x in (STATE_X[0] - out, STATE_X[2] + out):
-        ax.text(x, 0, "···", ha="center", va="center", fontsize=9, color=faint)
+    stream = any(how == "stream" for *_, how in masks)
+    for x, heavy in ((STATE_X[0] - out, stream), (STATE_X[2] + out, False)):
+        ax.text(
+            x, 0, "···", ha="center", va="center", fontsize=9, color=ink_diff() if heavy else faint,
+            fontweight="bold" if heavy else "normal",
+        )  # fmt: skip
 
     def arrow(x0, x1, y0=0.0, y1=0.0, color=fg, lw=0.7, ls="-"):
         ax.add_patch(
@@ -404,12 +408,18 @@ def pictogram(name: str) -> str:
         c = colors["r"] if at.endswith("in") else colors["w"]
         parts.append(f'<path d="M{x - 3},{size + 7} L{x + 3},{size + 7} L{x},{size + 3} Z" fill="{c}"/>')
     width = 6 * (size + gap) + 2
-    if any(how == "stream" for *_, how in form["masks"]):
-        # The masked gradient goes on into the blocks before: dots on either side, as in the figure.
-        parts = [f'<g transform="translate(14,0)">{"".join(parts)}</g>']
-        dots = '<text x="{x}" y="{y}" font-size="10" fill="#999" text-anchor="middle">···</text>'
-        parts += [dots.format(x=6, y=size), dots.format(x=width + 22, y=size)]
-        width += 28
+    # Dots for the blocks before and after, as in the figure; heavier on the left where the masked gradient goes on
+    # into the blocks before.
+    stream = any(how == "stream" for *_, how in form["masks"])
+    parts = [f'<g transform="translate(14,0)">{"".join(parts)}</g>']
+    dots = '<text x="{x}" y="{y}" font-size="{fs}" fill="{c}" font-weight="{fw}" text-anchor="middle">···</text>'
+    parts += [
+        dots.format(x=6, y=size + 1, fs=14, c=colors["w"], fw="bold")
+        if stream
+        else dots.format(x=6, y=size, fs=10, c="#999", fw="normal"),
+        dots.format(x=width + 22, y=size, fs=10, c="#999", fw="normal"),
+    ]
+    width += 28
     return (
         f'<svg width="{width}" height="{size + 9}" viewBox="0 0 {width} {size + 9}" role="img" '
         f'aria-label="{name}" style="vertical-align: middle">{"".join(parts)}</svg>'
