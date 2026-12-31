@@ -810,6 +810,14 @@ D2.3 starts from the low runs of D2.2: under a fixed label draw, a few runs in e
 
     <!-- mini:figures ./m2/update-mask/report.py -->
 
+- [Update masks on the writers and readers of each block](./m2/writer-mask/report.py)
+
+    The block-local backprop mask and its mute of the update-mask experiment, limited to the output projections of each block, with the readers learning from the plain gradient. The op still went onto e₁ at the answers and spill stayed within the D2.2 criterion in four runs of four, with a little less removal than with the whole block masked.
+
+    <span class="tags">`exploratory` `in-context` `labels`</span>
+
+    <!-- mini:figures ./m2/writer-mask/report.py -->
+
 - [How the task gradient along e₁ changes over training](./m2/task-gradient/report.py)
 
     A check, on the stored runs of the recipe of record, of whether the anti schedule falls together with the gradient the task sends along e₁. It does not: the task push grows over training. After the first epochs an anti term on a flat weight would keep a roughly fixed share of it, so a weight tied to the task gradient would act much like a flat anti weight; the recipe lowers the share by easing the weight, most at the deep slices.
