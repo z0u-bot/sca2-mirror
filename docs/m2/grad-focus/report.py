@@ -716,7 +716,7 @@ A strong mask seemed to slow learning while it was strong. In E3 the other ops d
 
 {end_table(_table_caption, ((DECAY005, of_condition(DECAY005)), (LOW005, LOW005_RUNS), (SHARE, SHARE_RUNS), (SHARE03, SHARE03_RUNS)))}
 
-The lower peaks learned faster, but each had one run that did worse on the edit. The flat mask from 0.3 learned every op like the controls, with no dip. One run removed 0.88 of `difference` with no spill. In the other, the edit along $e_1$ still took nearly all of `difference` (0.95), but so did edits along many other axes. Half of them took more than 0.6, so the net removal was only 0.30. The flat mask at full strength in E2 had the same weakness; here it showed in one run of two.
+The lower peaks learned faster, but each had one run that did worse on the edit. The flat mask from 0.3 learned every op like the controls, with no dip. One run removed 0.88 of `difference` with no spill. In the other, the edit along $e_1$ still took nearly all of `difference` (0.95), but so did edits along many other axes. Half of them took more than 0.6, so the net removal was only 0.30. The flat mask at full strength in E2 had the same weakness; here it showed in one run of two. The same run is the one in the figure below whose edit lets some of `difference` back, up to 0.19, between epochs 100 and 180, while the mask falls below 0.1 to its floor.
 
 The share focus at 0.3 learned `difference` as fast as the controls, faster than the share focus at full strength. Both runs removed 0.88. One run kept spill below zero. In the other, the edited model got worse at the other ops after about epoch 300, and spill reached 0.08. In that run the other ops also learned slowly between epochs 50 and 150, with or without the edit.
 
@@ -726,7 +726,7 @@ By position, both lower peaks put more of `difference` onto $e_1$ than their str
 
 {sites_draw(sites_data(_LOW), _low_sites_alt, "low")}
 
-So a lower peak removed the dip and sped up learning, but in these four runs the edit was less reliable: each condition had one run that fell short, in different ways. The flat mask from 0.75 to 0.05 remains the only condition here with both runs within criterion and above 0.8 removal. With two runs each, the difference between these conditions may be chance.
+So a lower peak removed the dip for the flat mask and sped up learning under the share focus, but in these four runs the edit was less reliable: each condition had one run that fell short, in different ways. The flat mask from 0.75 to 0.05 remains the only condition here with both runs within criterion and above 0.8 removal. A flat mask may work with careful tuning of its schedule, but it seems less forgiving than the share focus: three of its five schedules left a run whose edit many other axes could match, and no share-focus run did. With two runs each, the difference between these conditions may be chance.
 """
 
 # %%
