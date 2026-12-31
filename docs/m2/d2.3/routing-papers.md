@@ -12,10 +12,10 @@ The unlearning test of gradient routing labels whole stories, but within a label
 
 | Test | Label | Mask within it | Rates tried |
 | --- | --- | --- | --- |
-| GR: MNIST (§4.1) | digit class | whole image | all |
-| GR: steering (§4.2.1) | `_California` | that token | all |
+| GR: MNIST (§4.1) | digit class | whole image | 100% only |
+| GR: steering (§4.2.1) | `_California` | that token | 100% only |
 | GR: ERA (§4.2.2) | story with a forest word | each token, by frequency | 0–100%, steps of 10% |
-| GR: virology (§4.2.3) | 20 chosen tokens | those tokens | all |
+| GR: virology (§4.2.3) | 20 chosen tokens | those tokens | 100% only |
 | GR: gridworld (§4.3) | square reached, if overseen | whole episode | 0.1–100%[^plot] |
 | SGTM: Spanish (§4) | Spanish story | whole story | 0–100%[^sgtm-rates] |
 | SGTM: biology (§5) | classifier says biology | whole article | classifier's own |
