@@ -316,16 +316,17 @@ def where_draw() -> str:
         caption=r"""
             **Where each form masks the gradient, in block $\ell$.** Readers (r) in blue, writers (w) in red. Each
             step box normalizes the output of its sublayer and steps the state a fixed fraction of the way toward
-            it. The block reads slice $\ell-1$ and writes slice $\ell$. A mark names the forms that mask the
-            gradient at that point, for the weights of the writer before it; the writer mask of E1 masks the
-            gradient of both writers at the block output.
+            it. The block reads slice $\ell-1$ and writes slice $\ell$. A red mark names the forms that mask
+            the gradient at that point, for the weights of the writer before it; the writer mask of E1 masks the
+            gradient of both writers at the block output. A blue mark is the reader mask, at the state that the
+            reader after it reads.
         """,
     )
     def _plot() -> plt.Figure:
         fg = light_dark("#222", "#ddd")
         fig, ax = plt.subplots(figsize=(7.2, 1.9), layout="constrained")
         ax.set_xlim(-1.05, 11.25)
-        ax.set_ylim(-1.05, 1.35)
+        ax.set_ylim(-1.15, 1.35)
         ax.axis("off")
         draw_block(ax)
         for x, kind in zip(BOX_X, BOX_KIND, strict=True):
@@ -343,8 +344,10 @@ def where_draw() -> str:
         for x, label in marks:
             ax.plot([x], [-0.42], marker="^", ms=4.5, color=ink_diff(), zorder=5)
             ax.text(x, -0.54, label, ha="center", va="top", fontsize=5.8, color=ink_diff())
-        for x in BOX_X[0], BOX_X[3]:
-            ax.text(x, -0.4, "reader mask (E3)", ha="center", va="top", fontsize=5.8, color=ink_other())
+        # The reader mask acts at the state each reader reads: below the red labels at the mid-block state.
+        for x, y in ((STATE_X[0], -0.42), (STATE_X[1], -0.78)):
+            ax.plot([x], [y], marker="^", ms=4.5, color=ink_other(), zorder=5)
+            ax.text(x, y - 0.12, "reader mask (E3)", ha="center", va="top", fontsize=5.8, color=ink_other())
         return fig
 
     return _plot()
