@@ -10,7 +10,7 @@ r"""
 
 /// tip |
 <!-- lede -->
-We chose where the update mask acts by looking at the task gradient at each state, rather than at how far the state leans along $e_1$. When the focus used the size of the gradient, the mask went to an `=` state, and little of the op went onto $e_1$. When it used the share of the gradient along $e_1$, the mask went mostly to the answers, and the edit removed most of the op (a little less than with the base focus). A flat mask with no focus at all did as well as the best focus in two runs; it started strong and eased to 0.05. Lowering the peak sped up learning, for both the flat mask and the share focus. But each left one run of two short on the edit.
+We chose where the update mask acts by looking at the task gradient at each state, rather than at how far the state leans along $e_1$. When the focus used the size of the gradient, the mask went to an `=` state, and little of the op went onto $e_1$. When it used the share of the gradient along $e_1$, the mask went mostly to the answers, and the edit removed most of the op (a little less than with the base focus). A flat mask with no focus at all did as well as the best focus in two runs; it started strong and eased to 0.05. Lowering the peak to 0.3 removed the early dip in the flat mask and sped up learning under the share focus. But each left one run of two short on the edit.
 ///
 
 The best mask so far, from the [update-mask experiment](/docs/m2/update-mask/report.py), picks where to act on a labelled `difference` context by how far each state already lies along $e_1$. The task gradient needs no existing lean to start from, and we hoped it would find the states the answer depends on.
@@ -35,7 +35,7 @@ We also tried the same mask with no focus, at two fixed strengths: full strength
 
 A flat mask can also change strength over training, though. One that was strong early and eased to 0.05 by epoch 128 removed 0.89 and 0.84 with no spill (E3), about as well as any focus here. So the schedule of mask strength may matter as much as where the mask acts, and in these two runs that schedule needed no focus.
 
-The strong early mask had a cost: the other ops dipped while it was strong. Lowering the peak to 0.3 removed the dip and sped up learning, for the flat mask and for the share focus alike (E4). But each of those conditions had one run that fell short. With the flat mask from 0.3, edits along many other axes removed `difference` about as well as the edit along $e_1$, so net removal was only 0.30. With the share focus at 0.3, one run spilled 0.08.
+The strong early mask had a cost: the other ops dipped while it was strong. Lowering the peak to 0.3 removed the dip for the flat mask, and sped up learning under the share focus (E4). But each of those conditions had one run that fell short. With the flat mask from 0.3, edits along many other axes removed `difference` about as well as the edit along $e_1$, so net removal was only 0.30. With the share focus at 0.3, one run spilled 0.08.
 """
 
 # %%
@@ -726,7 +726,7 @@ By position, both lower peaks put more of `difference` onto $e_1$ than their str
 
 {sites_draw(sites_data(_LOW), _low_sites_alt, "low")}
 
-So a lower peak removed the dip and sped up learning, but in these four runs it made the edit less reliable: each condition had one run that fell short, in different ways. The flat mask from 0.75 to 0.05 remains the only condition here with both runs within criterion and above 0.8 removal. With two runs each, the difference between these conditions may be chance.
+So a lower peak removed the dip and sped up learning, but in these four runs the edit was less reliable: each condition had one run that fell short, in different ways. The flat mask from 0.75 to 0.05 remains the only condition here with both runs within criterion and above 0.8 removal. With two runs each, the difference between these conditions may be chance.
 """
 
 # %%
